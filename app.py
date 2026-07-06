@@ -4,6 +4,7 @@ from flask import Flask, render_template, request, redirect, url_for, flash, ses
 import paramiko
 import re
 import io
+import csv
 import math
 from fpdf import FPDF
 from flask_sqlalchemy import SQLAlchemy
@@ -1352,6 +1353,179 @@ def logout():
     resp.headers['Expires'] = '0'
 
     return resp
+
+# ═══════════════════════════════════════════════════════════════════════
+#   CSV IMPORT — Carga masiva de solicitudes antiguas
+# ═══════════════════════════════════════════════════════════════════════
+
+ALLOWED_CSV_EXTENSIONS = {'csv'}
+
+def allowed_csv_file(filename):
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_CSV_EXTENSIONS
+
+def parse_si_no(val):
+    """Convierte SÍ/NO, TRUE/FALSE, 1/0 a booleano."""
+    if val is None:
+        return False
+    s = str(val).strip().upper()
+    return s in ('SI', 'SÍ', 'YES', 'TRUE', '1', 'ON')
+
+def parse_date_flex(val):
+    """Parsea fecha en DD/MM/YYYY o YYYY-MM-DD."""
+    if not val or not str(val).strip():
+        return None
+    s = str(val).strip()
+    for fmt in ('%d/%m/%Y', '%Y-%m-%d', '%d-%m-%Y'):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+@app.route('/cargar-csv', methods=['GET', 'POST'])
+def cargar_csv():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    resultado = None  # { 'insertadas': N, 'omitidas': N, 'errores': [...] }
+
+    if request.method == 'POST':
+        if 'csv_file' not in request.files:
+            flash('No se seleccionó ningún archivo.', 'danger')
+            return redirect(request.url)
+
+        file = request.files['csv_file']
+        if file.filename == '':
+            flash('Nombre de archivo vacío.', 'danger')
+            return redirect(request.url)
+
+        if not allowed_csv_file(file.filename):
+            flash('Solo se permiten archivos .csv', 'danger')
+            return redirect(request.url)
+
+        try:
+            content = file.read().decode('utf-8-sig')
+        except Exception:
+            try:
+                content = file.read().decode('latin-1')
+            except Exception:
+                flash('No se pudo leer el archivo. Verificá la codificación (UTF-8).', 'danger')
+                return redirect(request.url)
+
+        reader = csv.DictReader(io.StringIO(content))
+        if not reader.fieldnames:
+            flash('El CSV no tiene encabezados o está vacío.', 'danger')
+            return redirect(request.url)
+
+        # Normalizar nombres de columnas
+        col_map = {}
+        for col in reader.fieldnames:
+            c = col.strip().lower().replace(' ', '_').replace('-', '_').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u')
+            col_map[col] = c
+
+        admin_user_id = session['user_id']
+        insertadas = 0
+        omitidas = 0
+        errores = []
+
+        for idx, row in enumerate(reader, start=2):
+            try:
+                # Mapear columnas normalizadas a campos del modelo
+                def get_val(*keys):
+                    for k in keys:
+                        norm = k.strip().lower().replace(' ', '_').replace('-', '_').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u')
+                        for orig, mapped in col_map.items():
+                            if mapped == norm:
+                                v = row.get(orig, '').strip()
+                                if v:
+                                    return v
+                    return ''
+
+                nombre_solicitante = get_val('nombre_solicitante', 'nombre')
+                correo_solicitante = get_val('correo_solicitante', 'correo', 'email')
+                facultad           = get_val('facultad')
+                carrera            = get_val('carrera')
+                nombre_proyecto    = get_val('nombre_proyecto', 'proyecto')
+                asignatura_modulo  = get_val('asignatura_modulo', 'asignatura', 'modulo')
+                profesor_tutor     = get_val('profesor_tutor', 'tutor')
+                software_requerido = get_val('software_requerido', 'software')
+                observaciones      = get_val('observaciones')
+                autorizado_por     = get_val('autorizado_por', 'autorizado')
+                detalles_mv        = get_val('detalles_mv', 'detalles')
+
+                estado = get_val('estado')
+                if not estado:
+                    estado = 'PENDIENTE'
+                estado = estado.upper()
+                if estado not in ('PENDIENTE', 'ACEPTADA', 'RECHAZADA', 'FINALIZADO'):
+                    estado = 'PENDIENTE'
+
+                fecha_inicio_str          = get_val('fecha_inicio')
+                fecha_fin_str             = get_val('fecha_finalizacion_estimada', 'fecha_fin', 'fecha_finalizacion')
+                fecha_solicitud_str       = get_val('fecha_solicitud')
+
+                acceso_nodos_str   = get_val('acceso_nodos', 'nodos')
+                maquina_virtual_str = get_val('maquina_virtual', 'mv', 'vm')
+
+                # Buscar usuario solicitante por correo (o usar admin)
+                id_usuario = None
+                if correo_solicitante:
+                    user = Usuario.query.filter_by(correo_electronico=correo_solicitante).first()
+                    if user:
+                        id_usuario = user.id_usuario
+                if id_usuario is None:
+                    id_usuario = admin_user_id
+
+                # Saltar si no hay nombre de proyecto
+                if not nombre_proyecto:
+                    omitidas += 1
+                    continue
+
+                solicitud = Solicitud(
+                    id_usuario_solicitante=id_usuario,
+                    facultad=facultad,
+                    carrera=carrera,
+                    nombre_proyecto=nombre_proyecto,
+                    asignatura_modulo=asignatura_modulo,
+                    profesor_tutor=profesor_tutor,
+                    software_requerido=software_requerido,
+                    fecha_inicio=parse_date_flex(fecha_inicio_str) or datetime.now().date(),
+                    fecha_finalizacion_estimada=parse_date_flex(fecha_fin_str) or datetime.now().date(),
+                    observaciones=observaciones,
+                    fecha_solicitud=parse_date_flex(fecha_solicitud_str) or datetime.now().date(),
+                    nombre_solicitante=nombre_solicitante,
+                    correo_solicitante=correo_solicitante,
+                    estado=estado,
+                    acceso_nodos=parse_si_no(acceso_nodos_str),
+                    maquina_virtual=parse_si_no(maquina_virtual_str),
+                    autorizado_por=autorizado_por,
+                    detalles_mv=detalles_mv
+                )
+                db.session.add(solicitud)
+                insertadas += 1
+
+            except Exception as e:
+                errores.append(f'Fila {idx}: {str(e)}')
+                omitidas += 1
+                continue
+
+        db.session.commit()
+
+        resultado = {
+            'insertadas': insertadas,
+            'omitidas': omitidas,
+            'errores': errores
+        }
+
+        if insertadas > 0:
+            flash(f'✓ {insertadas} solicitudes importadas correctamente.', 'success')
+        if omitidas > 0:
+            flash(f'⚠ {omitidas} filas omitidas (revisá la tabla de resultados).', 'warning')
+
+        return render_template('cargar_csv.html', resultado=resultado)
+
+    return render_template('cargar_csv.html', resultado=None)
 
 @app.route('/notificaciones/limpiar')
 def limpiar_notificaciones():

@@ -189,8 +189,8 @@
             <a href="/usuarios" class="navbar-link">
                 <i class="fas fa-users"></i><span>Usuarios</span>
             </a>
-            <a href="/administracion" class="navbar-link">
-                <i class="fas fa-code"></i><span>Panel de Administración</span>
+            <a href="/cargar-csv" class="navbar-link">
+                <i class="fas fa-file-csv"></i><span>Importar CSV</span>
             </a>
             {% endif %}
         </div>
@@ -249,9 +249,9 @@
             <div class="row align-items-start g-3">
 
                 <!-- Left: ID + Avatar + User info -->
-                <div class="col-12 col-sm-auto d-flex align-items-center gap-3">
+                <div class="col-12 col-sm-auto card-avatar-section">
                     <div class="text-center" style="min-width:42px">
-                        <span class="d-block fw-bold" style="font-size:0.75rem;letter-spacing:1px;opacity:.5">#{{ s.id_solicitud }}</span>
+                        <span class="card-id">#{{ s.id_solicitud }}</span>
                         <img src="https://ui-avatars.com/api/?name={{ s.nombre_solicitante or s.usuario.nombre_apellido }}&background=4f46e5&color=fff&size=48&rounded=true"
                              class="avatar-ring mt-1" width="44" height="44" alt="avatar">
                     </div>
@@ -261,15 +261,15 @@
                         </p>
                         <span class="x-small text-muted">{{ s.correo_solicitante if s.correo_solicitante else s.usuario.correo_electronico }}</span>
                         {% if is_admin %}
-                        <div class="mt-1 d-flex gap-1">
+                        <div class="btn-action-group mt-1">
                             {% if not s.usuario.es_administrador %}
                             <a href="{{ url_for('promover_usuario', id=s.usuario.id_usuario) }}"
-                               class="btn-action btn-edit" style="width:24px;height:24px;border-radius:6px;font-size:0.65rem" title="Promover a Admin">
+                               class="btn-action btn-edit btn-xs" title="Promover a Admin">
                                 <i class="fas fa-crown"></i>
                             </a>
                             {% elif s.usuario.id_usuario != session['user_id'] %}
                             <a href="{{ url_for('degradar_usuario', id=s.usuario.id_usuario) }}"
-                               class="btn-action btn-delete" style="width:24px;height:24px;border-radius:6px;font-size:0.65rem" title="Remover Admin">
+                               class="btn-action btn-delete btn-xs" title="Remover Admin">
                                 <i class="fas fa-user-minus"></i>
                             </a>
                             {% endif %}
@@ -280,22 +280,22 @@
 
                 <!-- Center: Project info -->
                 <div class="col">
-                    <h6 class="fw-bold mb-2" style="font-size:0.95rem">
-                        <i class="fas fa-folder-open me-1" style="color:#6366f1;font-size:0.8rem"></i>
-                        {{ s.nombre_proyecto }}
-                    </h6>
-                    <div class="d-flex flex-wrap gap-2">
-                        <span class="info-chip"><i class="fas fa-chalkboard-teacher"></i><span class="me-1 fw-bold">Tutor:</span>{{ s.profesor_tutor or '—' }}</span>
-                        <span class="info-chip"><i class="fas fa-university"></i><span class="me-1 fw-bold">Facultad:</span>{{ s.facultad or '—' }}</span>
-                        <span class="info-chip"><i class="fas fa-graduation-cap"></i><span class="me-1 fw-bold">Carrera:</span>{{ s.carrera or '—' }}</span>
+                    <div class="card-header-line">
+                        <i class="fas fa-folder-open" style="color:#6366f1;font-size:0.8rem"></i>
+                        <h6 class="card-project-name">{{ s.nombre_proyecto }}</h6>
+                    </div>
+                    <div class="chip-grid">
+                        <span class="info-chip"><i class="fas fa-chalkboard-teacher"></i><span class="chip-label">Tutor:</span>{{ s.profesor_tutor or '—' }}</span>
+                        <span class="info-chip"><i class="fas fa-university"></i><span class="chip-label">Facultad:</span>{{ s.facultad or '—' }}</span>
+                        <span class="info-chip"><i class="fas fa-graduation-cap"></i><span class="chip-label">Carrera:</span>{{ s.carrera or '—' }}</span>
                         <span class="info-chip"><i class="far fa-calendar-alt"></i>{{ s.fecha_inicio.strftime('%d/%m/%Y') }} → {{ s.fecha_finalizacion_estimada.strftime('%d/%m/%Y') }}</span>
                         {% if s.asignatura_modulo %}
-                        <span class="info-chip"><i class="fas fa-book"></i><span class="me-1 fw-bold">Módulo:</span>{{ s.asignatura_modulo }}</span>
+                        <span class="info-chip"><i class="fas fa-book"></i><span class="chip-label">Módulo:</span>{{ s.asignatura_modulo }}</span>
                         {% endif %}
                         {% if s.estado == 'ACEPTADA' %}
                         <span class="info-chip" style="color:#34d399;border-color:rgba(16,185,129,0.3)">
                             <i class="fas fa-server" style="color:#10b981"></i>
-                            Nodos: {% if s.acceso_nodos %}Sí{% else %}No{% endif %} &nbsp;|&nbsp; VM: {% if s.maquina_virtual %}Sí{% else %}No{% endif %}
+                            <span class="chip-label">Nodos:</span>{% if s.acceso_nodos %}Sí{% else %}No{% endif %} &nbsp;|&nbsp; <span class="chip-label">VM:</span>{% if s.maquina_virtual %}Sí{% else %}No{% endif %}
                         </span>
                         {% endif %}
                     </div>
@@ -303,19 +303,31 @@
 
                 <!-- Right: Status + Actions -->
                 <div class="col-12 col-sm-auto d-flex flex-column align-items-sm-end gap-2">
-                    <span class="status-pill-new pill-{{ s.estado }}">
-                        <span class="status-dot"></span>
-                        {% if s.estado == 'PENDIENTE' %}Pendiente
-                        {% elif s.estado == 'ACEPTADA' %}Autorizada
-                        {% elif s.estado == 'RECHAZADA' %}Rechazada
-                        {% else %}Finalizada{% endif %}
-                    </span>
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="status-icon
+                            {% if s.estado == 'PENDIENTE' %}is-pending
+                            {% elif s.estado == 'ACEPTADA' %}is-approved
+                            {% elif s.estado == 'RECHAZADA' %}is-rejected
+                            {% else %}is-finalized{% endif %}">
+                            {% if s.estado == 'PENDIENTE' %}<i class="fas fa-clock"></i>
+                            {% elif s.estado == 'ACEPTADA' %}<i class="fas fa-check"></i>
+                            {% elif s.estado == 'RECHAZADA' %}<i class="fas fa-times"></i>
+                            {% else %}<i class="fas fa-flag-checkered"></i>{% endif %}
+                        </span>
+                        <span class="status-pill-new pill-{{ s.estado }}">
+                            <span class="status-dot"></span>
+                            {% if s.estado == 'PENDIENTE' %}Pendiente
+                            {% elif s.estado == 'ACEPTADA' %}Autorizada
+                            {% elif s.estado == 'RECHAZADA' %}Rechazada
+                            {% else %}Finalizada{% endif %}
+                        </span>
+                    </div>
                     <span class="x-small text-muted">
                         <i class="far fa-clock me-1"></i>
                         {{ s.fecha_solicitud.strftime('%d %b %Y') if s.fecha_solicitud else '—' }}
                     </span>
 
-                    <div class="d-flex gap-2 mt-1 flex-wrap justify-content-sm-end">
+                    <div class="btn-action-group mt-1 justify-content-sm-end">
                         {% if is_admin and s.estado == 'PENDIENTE' %}
                         <button class="btn-action btn-approve"
                                 data-bs-toggle="modal" data-bs-target="#modalAprobar{{ s.id_solicitud }}"
@@ -358,8 +370,11 @@
             </div><!-- /row -->
 
             {% if s.software_requerido %}
-            <div class="mt-3 pt-3 border-top border-secondary border-opacity-10">
-                <span class="x-small text-muted"><i class="fas fa-code me-1"></i><strong>Software:</strong> {{ s.software_requerido | truncate(120) }}</span>
+            <div class="software-tags">
+                <span class="x-small text-muted me-1 d-flex align-items-center"><i class="fas fa-code me-1"></i>Stack:</span>
+                {% for tag in s.software_requerido.split(',') %}
+                <span class="software-tag"><i class="fas fa-cube"></i>{{ tag.strip() }}</span>
+                {% endfor %}
             </div>
             {% endif %}
         </div><!-- /request-card -->

@@ -60,9 +60,32 @@
 
             <div class="mb-2">
                 <label class="form-label fw-bold">Contraseña</label>
-                <input type="password" name="password" class="form-control form-control-premium" placeholder="••••••••"
-                    required>
+                <div class="input-group">
+                    <input type="password" name="password" id="loginPassword" class="form-control form-control-premium border-end-0"
+                        placeholder="••••••••" required>
+                    <button type="button" class="btn btn-outline-secondary border-start-0 form-control-premium"
+                            id="togglePassword" style="border-radius:0 0.75rem 0.75rem 0;padding:0.75rem 1rem;background:transparent;color:#64748b;border:1px solid #e2e8f0;border-left:none"
+                            onclick="togglePasswordVisibility()">
+                        <i class="fas fa-eye" id="passwordIcon"></i>
+                    </button>
+                </div>
             </div>
+
+            <script>
+            function togglePasswordVisibility() {
+                const input = document.getElementById('loginPassword');
+                const icon = document.getElementById('passwordIcon');
+                if (input.type === 'password') {
+                    input.type = 'text';
+                    icon.classList.remove('fa-eye');
+                    icon.classList.add('fa-eye-slash');
+                } else {
+                    input.type = 'password';
+                    icon.classList.remove('fa-eye-slash');
+                    icon.classList.add('fa-eye');
+                }
+            }
+            </script>
 
             <div class="text-end mb-4">
                 <a href="/recuperar_password" class="small text-decoration-none text-muted fw-medium border-bottom border-secondary border-opacity-25 pb-1">

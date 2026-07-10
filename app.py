@@ -351,7 +351,7 @@ def reset_password(token):
         if len(password) < 6:
             flash('La contraseña debe tener al menos 6 caracteres.', 'danger')
             return render_template('reset_password.html', token=token)
-        usuario = Usuario.query.get(user_id)
+        usuario = db.session.get(Usuario, user_id)
         if not usuario:
             flash('Usuario no encontrado.', 'danger')
             return redirect(url_for('login'))
@@ -366,7 +366,7 @@ def reset_password(token):
 def test_correo():
     if 'user_id' not in session:
         return redirect(url_for('index'))
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     if user:
         ok = enviar_correo(user.correo_electronico, 'Prueba CLUSTER NIDTEC',
             '<h2 style="color:#1a3668;">Prueba de correo</h2><p>Si recibiste esto, el sistema de correo funciona correctamente.</p>')
@@ -475,7 +475,7 @@ def dashboard():
     unread_notifs = Notificacion.query.filter_by(id_usuario_destino=user_id, leida=False).order_by(Notificacion.fecha.desc()).limit(5).all()
     
     # Usuario actual para el sidebar
-    user = Usuario.query.get(user_id)
+    user = db.session.get(Usuario, user_id)
 
     # Noticias para la columna lateral (Próximos 7 días)
     fecha_limite = (datetime.now() + timedelta(days=7)).date()
@@ -570,7 +570,7 @@ def nueva_solicitud():
             
         return redirect(url_for('dashboard'))
     
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     user_id = session.get('user_id')
     unread_count, unread_notifs = get_unread_notifications(user_id)
     return render_template('solicitud.html', 
@@ -627,7 +627,7 @@ def aceptar_solicitud(id):
             tipo='ESTADO'
         )
         db.session.add(notif)
-        usuario_sol = Usuario.query.get(solicitud.id_usuario_solicitante)
+        usuario_sol = db.session.get(Usuario, solicitud.id_usuario_solicitante)
         if usuario_sol:
             cuerpo = f"""
             <html><body style="font-family:Arial,sans-serif;padding:20px">
@@ -667,7 +667,7 @@ def rechazar_solicitud(id):
     )
     db.session.add(notif)
     db.session.commit()
-    usuario_sol = Usuario.query.get(solicitud.id_usuario_solicitante)
+    usuario_sol = db.session.get(Usuario, solicitud.id_usuario_solicitante)
     if usuario_sol:
         cuerpo = f"""
         <html><body style="font-family:Arial,sans-serif;padding:20px">
@@ -956,7 +956,7 @@ def recursos():
     
     is_admin = session.get('is_admin', False)
     user_id = session.get('user_id')
-    user = Usuario.query.get(user_id)
+    user = db.session.get(Usuario, user_id)
     ssh_config = get_user_ssh_config(user.correo_electronico) if user else None
     
     # Valores por defecto (evitan división por cero)
@@ -1054,7 +1054,7 @@ def terminal():
         return redirect(url_for('index'))
     is_admin = session.get('is_admin', False)
     user_id = session.get('user_id')
-    user = Usuario.query.get(user_id)
+    user = db.session.get(Usuario, user_id)
     ssh_config = get_user_ssh_config(user.correo_electronico) if user else None
     unread_count, unread_notifs = get_unread_notifications(user_id)
     return render_template('terminal.html', is_admin=is_admin, ssh_config=ssh_config, unread_count=unread_count, unread_notifs=unread_notifs)
@@ -1065,7 +1065,7 @@ def perfil():
         return redirect(url_for('login'))
         
     user_id = session.get('user_id')
-    user = Usuario.query.get(user_id)
+    user = db.session.get(Usuario, user_id)
     unread_count, unread_notifs = get_unread_notifications(user_id)
     is_admin = session.get('is_admin', False)
     
@@ -1076,7 +1076,7 @@ def actualizar_perfil():
     if 'user_id' not in session:
         return redirect(url_for('index'))
     
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     user.nombre_apellido = request.form.get('nombre')
     user.correo_electronico = request.form.get('correo')
     
@@ -1200,7 +1200,7 @@ def cambiar_password():
     current_pw = request.form.get('current_password')
     new_pw = request.form.get('new_password')
     
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     
     if bcrypt.check_password_hash(user.password_hash, current_pw):
         user.password_hash = bcrypt.generate_password_hash(new_pw).decode('utf-8')
@@ -1253,7 +1253,7 @@ def terminal_exec():
     if 'user_id' not in session:
         return jsonify({'error': 'No autorizado'}), 401
     
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     if not user:
         return jsonify({'error': 'Usuario no encontrado'}), 404
     
@@ -1320,7 +1320,7 @@ def actualizar_foto():
         filename = secure_filename(f"user_{session['user_id']}_{file.filename}")
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
         
-        user = Usuario.query.get(session['user_id'])
+        user = db.session.get(Usuario, session['user_id'])
         user.foto_perfil = filename
         db.session.commit()
         
@@ -1421,7 +1421,7 @@ def cargar_csv():
         # Normalizar nombres de columnas
         col_map = {}
         for col in reader.fieldnames:
-            c = col.strip().lower().replace(' ', '_').replace('-', '_').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u')
+            c = col.strip().lower().replace(' ', '_').replace('-', '_').replace('/', '_').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u')
             col_map[col] = c
 
         admin_user_id = session['user_id']
@@ -1458,7 +1458,9 @@ def cargar_csv():
                 if not estado:
                     estado = 'PENDIENTE'
                 estado = estado.upper()
-                if estado not in ('PENDIENTE', 'ACEPTADA', 'RECHAZADA', 'FINALIZADO'):
+                if estado == 'FINALIZADO':
+                    estado = 'ACEPTADA'
+                if estado not in ('PENDIENTE', 'ACEPTADA', 'RECHAZADA'):
                     estado = 'PENDIENTE'
 
                 fecha_inicio_str          = get_val('fecha_inicio')
@@ -1482,6 +1484,9 @@ def cargar_csv():
                     omitidas += 1
                     continue
 
+                acceso_nodos_val = parse_si_no(acceso_nodos_str)
+                maquina_virtual_val = parse_si_no(maquina_virtual_str)
+
                 solicitud = Solicitud(
                     id_usuario_solicitante=id_usuario,
                     facultad=facultad,
@@ -1497,12 +1502,35 @@ def cargar_csv():
                     nombre_solicitante=nombre_solicitante,
                     correo_solicitante=correo_solicitante,
                     estado=estado,
-                    acceso_nodos=parse_si_no(acceso_nodos_str),
-                    maquina_virtual=parse_si_no(maquina_virtual_str),
+                    acceso_nodos=acceso_nodos_val,
+                    maquina_virtual=maquina_virtual_val,
                     autorizado_por=autorizado_por,
                     detalles_mv=detalles_mv
                 )
                 db.session.add(solicitud)
+
+                # Si la solicitud viene ACEPTADA, crear automáticamente aprobación + proyecto
+                if estado == 'ACEPTADA':
+                    db.session.flush()
+                    num_resolucion = f"RES-CSV-{datetime.now().year}-{solicitud.id_solicitud:03d}"
+                    aprobacion = SolicitudAprobada(
+                        id_solicitud_origen=solicitud.id_solicitud,
+                        fecha_aprobacion=datetime.now(),
+                        resolucion_numero=num_resolucion,
+                        estado_aprobacion='PROCESADA'
+                    )
+                    db.session.add(aprobacion)
+                    db.session.flush()
+                    nuevo_proyecto = Proyecto(
+                        id_solicitud_aprobada=aprobacion.id_solicitud_aprobada,
+                        id_administrador_autorizante=admin_user_id,
+                        usuario_sistema_creado=f"usr_{solicitud.id_solicitud}",
+                        acceso_nodos_fisicos=acceso_nodos_val,
+                        requiere_maquina_virtual=maquina_virtual_val,
+                        observaciones=observaciones
+                    )
+                    db.session.add(nuevo_proyecto)
+
                 insertadas += 1
 
             except Exception as e:
@@ -1510,7 +1538,12 @@ def cargar_csv():
                 omitidas += 1
                 continue
 
-        db.session.commit()
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            errores.append('Error al guardar en la base de datos. Operación revertida.')
+            insertadas = 0
 
         resultado = {
             'insertadas': insertadas,
@@ -1527,6 +1560,81 @@ def cargar_csv():
 
     return render_template('cargar_csv.html', resultado=None)
 
+@app.route('/exportar-csv')
+def exportar_csv():
+    if 'user_id' not in session:
+        return redirect(url_for('index'))
+
+    is_admin = session.get('is_admin', False)
+    user_id = session.get('user_id')
+
+    if is_admin:
+        solicitudes = Solicitud.query.order_by(Solicitud.id_solicitud.desc()).all()
+    else:
+        solicitudes = Solicitud.query.filter_by(id_usuario_solicitante=user_id).order_by(Solicitud.id_solicitud.desc()).all()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    writer.writerow([
+        'ID', 'Nombre Solicitante', 'Correo Solicitante', 'Facultad', 'Carrera',
+        'Nombre Proyecto', 'Asignatura_Modulo', 'Profesor_Tutor',
+        'Software Requerido', 'Estado', 'Observaciones',
+        'Fecha Solicitud', 'Fecha Inicio', 'Fecha Finalizacion_Estimada',
+        'Acceso Nodos', 'Maquina Virtual', 'Detalles MV', 'Autorizado_Por'
+    ])
+
+    for s in solicitudes:
+        estado_mostrar = s.estado
+        if s.estado == 'ACEPTADA' and s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < datetime.now().date():
+            estado_mostrar = 'FINALIZADO'
+
+        writer.writerow([
+            s.id_solicitud,
+            s.nombre_solicitante,
+            s.correo_solicitante,
+            s.facultad,
+            s.carrera,
+            s.nombre_proyecto,
+            s.asignatura_modulo,
+            s.profesor_tutor,
+            s.software_requerido,
+            estado_mostrar,
+            s.observaciones,
+            s.fecha_solicitud,
+            s.fecha_inicio,
+            s.fecha_finalizacion_estimada,
+            'SÍ' if s.acceso_nodos else 'NO',
+            'SÍ' if s.maquina_virtual else 'NO',
+            s.detalles_mv or '',
+            s.autorizado_por or ''
+        ])
+
+    csv_bytes = output.getvalue().encode('utf-8-sig')
+    response = make_response(csv_bytes)
+    response.headers['Content-Type'] = 'text/csv; charset=utf-8-sig'
+    response.headers['Content-Disposition'] = f'attachment; filename=solicitudes_{datetime.now().strftime("%Y%m%d_%H%M%S")}.csv'
+    return response
+
+@app.route('/solicitudes/borrar-todas', methods=['POST'])
+def borrar_todas_solicitudes():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    try:
+        db.session.execute(db.text("DELETE FROM recursos"))
+        Proyecto.query.delete()
+        SolicitudAprobada.query.delete()
+        Solicitud.query.delete()
+        db.session.commit()
+        flash('Todas las solicitudes y sus registros asociados fueron eliminados.', 'success')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Error al borrar solicitudes: {str(e)}', 'danger')
+
+    return redirect(request.referrer or url_for('dashboard'))
+
 @app.route('/notificaciones/limpiar')
 def limpiar_notificaciones():
     if 'user_id' not in session:
@@ -1540,7 +1648,7 @@ def limpiar_notificaciones():
 def inject_globals():
     ctx = {}
     if 'user_id' in session:
-        user = Usuario.query.get(session['user_id'])
+        user = db.session.get(Usuario, session['user_id'])
         ctx['user'] = user
         ctx['is_admin'] = user.es_administrador if user else False
         notifs = Notificacion.query.filter_by(id_usuario_destino=session['user_id'], leida=False).order_by(Notificacion.fecha.desc()).limit(5).all()
@@ -1561,7 +1669,7 @@ def noticias():
         return redirect(url_for('login'))
     
     todas_noticias = Noticia.query.order_by(Noticia.fecha_creacion.desc()).all()
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     is_admin = user.es_administrador if user else False
     
     unread_count = Notificacion.query.filter_by(id_usuario_destino=session['user_id'], leida=False).count()
@@ -1574,7 +1682,7 @@ def crear_noticia():
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     if not user or not user.es_administrador:
         flash('No tiene permisos para realizar esta acción.', 'danger')
         return redirect(url_for('noticias'))
@@ -1612,12 +1720,12 @@ def eliminar_noticia(id):
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
-    user = Usuario.query.get(session['user_id'])
+    user = db.session.get(Usuario, session['user_id'])
     if not user or not user.es_administrador:
         flash('No tiene permisos.', 'danger')
         return redirect(url_for('noticias'))
 
-    noticia = Noticia.query.get(id)
+    noticia = db.session.get(Noticia, id)
     if noticia:
         db.session.delete(noticia)
         db.session.commit()

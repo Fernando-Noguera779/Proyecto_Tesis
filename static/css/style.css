@@ -407,6 +407,65 @@ label.form-label {
     margin-left: 64px;
 }
 
+/* ── Top bar (modo oscuro, notificaciones, salir) ── */
+.top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.6rem 1.2rem;
+    background: var(--card-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    margin-bottom: 1.5rem;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+}
+.top-bar .top-bar-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
+    cursor: pointer;
+    text-decoration: none;
+    font-size: 1rem;
+}
+.top-bar .top-bar-btn:hover {
+    background: rgba(255,255,255,0.08);
+    color: var(--text-main);
+}
+.top-bar .notif-btn {
+    background: transparent !important;
+    border-left: none !important;
+    border-radius: 10px !important;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    margin: 0;
+    color: var(--primary-color) !important;
+    font-size: 1.15rem !important;
+}
+.top-bar .notif-btn:hover {
+    background: rgba(26,54,104,0.1) !important;
+    color: var(--primary-color) !important;
+}
+.top-bar .notif-dropdown {
+    left: auto !important;
+    right: 0 !important;
+    bottom: auto !important;
+    top: 100% !important;
+    margin-left: 0 !important;
+    margin-top: 6px;
+}
+.top-bar .notif-badge {
+    font-size: 0.55rem;
+}
+
 .stat-card {
     background: var(--glass-bg);
     border: 1px solid var(--glass-border);

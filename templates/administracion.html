@@ -303,16 +303,11 @@
             <a href="/terminal" class="navbar-link"><i class="fas fa-terminal"></i><span>Terminal SSH</span></a>
             {% if is_admin %}
             <a href="/usuarios" class="navbar-link"><i class="fas fa-users"></i><span>Usuarios</span></a>
+            <a href="/cargar-csv" class="navbar-link"><i class="fas fa-file-import"></i><span>Importar CSV</span></a>
+            <a href="/exportar-csv" class="navbar-link"><i class="fas fa-file-export"></i><span>Exportar CSV</span></a>
             {% endif %}
         </div>
         <div class="mt-auto" style="position:relative">
-            <button class="btn btn-link navbar-link border-0 w-100" onclick="toggleTheme()" title="Cambiar Tema">
-                <i class="fas fa-moon"></i><span>Modo oscuro</span>
-            </button>
-            {% include '_notificaciones.html' %}
-            <a href="/logout" class="navbar-link logout">
-                <i class="fas fa-sign-out-alt"></i><span>Salir</span>
-            </a>
             <button class="sidebar-pin-btn" id="sidebarPinBtn" title="Anclar sidebar">
                 <i class="fas fa-thumbtack"></i>
             </button>
@@ -320,6 +315,15 @@
     </nav>
 
     <main class="main-content">
+        <div class="top-bar">
+            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
+                <i class="fas fa-moon"></i>
+            </button>
+            {% include '_notificaciones.html' %}
+            <a href="/logout" class="top-bar-btn logout" title="Salir">
+                <i class="fas fa-sign-out-alt"></i>
+            </a>
+        </div>
         <header class="mb-3 d-flex justify-content-between align-items-center">
             <div>
                 <h4 class="fw-bold mb-0"><i class="fas fa-code me-2" style="color:var(--primary-color)"></i>Panel de Administración</h4>

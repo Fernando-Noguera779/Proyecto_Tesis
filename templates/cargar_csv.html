@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FNOGUERA CLUSTER - Importar CSV</title>
+    <title>FNOGUERA CLUSTER - Gestionar Solicitudes</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -96,10 +96,7 @@
                 <i class="fas fa-users"></i><span>Usuarios</span>
             </a>
             <a href="/cargar-csv" class="navbar-link active">
-                <i class="fas fa-file-import"></i><span>Importar CSV</span>
-            </a>
-            <a href="/exportar-csv" class="navbar-link">
-                <i class="fas fa-file-export"></i><span>Exportar CSV</span>
+                <i class="fas fa-file-csv"></i><span>Gestionar Solicitudes</span>
             </a>
         </div>
 
@@ -122,8 +119,8 @@
         </div>
         <header class="mb-4 d-flex justify-content-between align-items-start">
             <div>
-                <h2 class="fw-bold"><i class="fas fa-file-csv me-2 text-primary"></i>Importar solicitudes desde CSV</h2>
-                <p class="text-muted">Carga masiva de solicitudes antiguas para poblar el dashboard.</p>
+                <h2 class="fw-bold"><i class="fas fa-file-csv me-2 text-primary"></i>Gestionar Solicitudes</h2>
+                <p class="text-muted">Importa y exporta solicitudes masivamente desde y hacia CSV.</p>
             </div>
             <div class="d-flex gap-2">
                 <a href="/exportar-csv" class="btn btn-outline-secondary">

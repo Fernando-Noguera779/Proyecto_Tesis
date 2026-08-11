@@ -4,11 +4,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FNOGUERA CLUSTER - Solicitud</title>
+    <title>{{ config.nombre_producto }} - Solicitud</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/logo-FNC.png') }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
     <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
     <style>
         @media print {
@@ -192,8 +192,8 @@
     <nav class="navbar-institutional" id="sidebar">
         <div class="navbar-brand-group">
             <button class="navbar-toggle-btn" id="sidebarToggle" aria-label="Menú">☰</button>
-            <img src="{{ url_for('static', filename='img/logo-FNC.png') }}" alt="Logo" class="sidebar-logo">
-            <span class="logo-text">FNOGUERA<br>CLUSTER</span>
+            <img src="{{ url_for('static', filename='img/' + config.logo) }}" alt="Logo" class="sidebar-logo">
+            <span class="logo-text">{{ config.nombre_producto }}</span>
         </div>
 
         {% if user %}
@@ -240,6 +240,12 @@
             <a href="/cargar-csv" class="navbar-link">
                 <i class="fas fa-file-csv"></i><span>Gestionar Solicitudes</span>
             </a>
+            <a href="/analisis_predictivo" class="navbar-link">
+                <i class="fas fa-brain"></i><span>Análisis Predictivo</span>
+            </a>
+            <a href="/configuracion" class="navbar-link">
+                <i class="fas fa-cog"></i><span>Configuración</span>
+            </a>
             {% endif %}
         </div>
 
@@ -278,7 +284,7 @@
         <div class="glass-card">
             <!-- Encabezado Institucional -->
             <div class="form-header mb-4">
-                <img src="{{ url_for('static', filename='img/logo-FNC.png') }}" alt="Logo FNC" class="header-logo">
+                <img src="{{ url_for('static', filename='img/' + config.logo) }}" alt="Logo FNC" class="header-logo">
                 <h5>FACULTAD POLITÉCNICA, UNA</h5>
                 <div class="subtitle">NÚCLEO DE INVESTIGACIÓN Y DESARROLLO TECNOLÓGICO<br>LABORATORIO DE COMPUTACIÓN CIENTÍFICA</div>
                 <div class="doc-name">Formulario de uso del Cluster de Computación Científica</div>

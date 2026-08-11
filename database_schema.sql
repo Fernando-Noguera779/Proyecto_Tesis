@@ -89,3 +89,11 @@ CREATE TABLE IF NOT EXISTS noticias (
     autor_id INTEGER
 );
 
+-- --- Tabla: configuracion_sistema (una sola fila con la config global) ---
+CREATE TABLE IF NOT EXISTS configuracion_sistema (
+    id SERIAL NOT NULL,
+    nombre_producto CHARACTER VARYING(255) NOT NULL DEFAULT 'FNOGUERA CLUSTER',
+    logo CHARACTER VARYING(255) NOT NULL DEFAULT 'logo-FNC.png',
+    actualizada TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+

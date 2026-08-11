@@ -209,6 +209,36 @@ class Noticia(db.Model):
         self.fecha_evento = fecha_evento
         self.autor_id = autor_id
 
+class Configuracion(db.Model):
+    """Configuración global del sistema (una única fila, id=1)."""
+    __tablename__ = 'configuracion_sistema'
+    id = db.Column(db.Integer, primary_key=True)
+    nombre_producto = db.Column(db.String(255), nullable=False, default='FNOGUERA CLUSTER')
+    logo = db.Column(db.String(255), nullable=False, default='logo-FNC.png')
+    actualizada = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def __init__(self, nombre_producto='FNOGUERA CLUSTER', logo='logo-FNC.png'):
+        self.nombre_producto = nombre_producto
+        self.logo = logo
+
+def get_configuracion():
+    """Devuelve la fila única de configuración, creándola con valores por defecto si no existe."""
+    cfg = Configuracion.query.first()
+    if cfg is None:
+        cfg = Configuracion()
+        db.session.add(cfg)
+        db.session.commit()
+    return cfg
+
+# ── Inyectar la configuración del sistema en todas las plantillas ──
+@app.context_processor
+def inject_configuracion():
+    try:
+        cfg = get_configuracion()
+        return {'config': cfg}
+    except Exception:
+        return {'config': {'nombre_producto': 'FNOGUERA CLUSTER', 'logo': 'logo-FNC.png'}}
+
 # ── Before request: verificar expiración de sesión ──────────────────
 @app.before_request
 def verificar_sesion_expirada():
@@ -740,12 +770,242 @@ def editar_solicitud(id):
 
     return redirect(url_for('dashboard'))
 
+# ── Análisis predictivo: nodo exclusivo C4 (GPUs) ───────────────────
+GPU_SOFTWARE = [
+    'tensorflow', 'pytorch', 'cuda', 'cudnn', 'keras', 'mxnet', 'jax',
+    'machine learning', 'aprendizaje automatico', 'inteligencia artificial',
+    'red neuronal', 'deep learning', 'deeplearning', 'vision por computadora',
+    'opencv', 'deteccion de objetos', 'segmentacion', 'modelo generativo',
+    'entrenamiento de modelos', 'inferencia', 'gpu', 'nvidia', 'grafica',
+    'renderizado', 'blender', 'maya', 'unity', 'simulacion', 'procesamiento de video',
+    'procesamiento de imagen', 'procesamiento grafico', 'analisis de imagenes'
+]
+GPU_INTENSOS = ['cuda', 'tensorflow', 'pytorch', 'deep learning', 'entrenamiento', 'nvidia']
+
+def _gpu_score(software, detalles_mv=''):
+    if not software and not detalles_mv:
+        return 0
+    texto = (software or '') + ' ' + (detalles_mv or '')
+    t = texto.lower()
+    score = 0
+    for kw in GPU_SOFTWARE:
+        if kw in t:
+            score += 2
+    for kw in GPU_INTENSOS:
+        if kw in t:
+            score += 3
+    return score
+
+def _estado_mostrar(s, hoy):
+    if s.estado == 'ACEPTADA' and s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < hoy:
+        return 'FINALIZADO'
+    return s.estado
+
+def _confianza_liberacion(dias_restantes):
+    if dias_restantes is None:
+        return 0
+    if dias_restantes <= 3:
+        return 92
+    if dias_restantes <= 7:
+        return 84
+    if dias_restantes <= 15:
+        return 72
+    if dias_restantes <= 30:
+        return 58
+    return 45
+
 @app.route('/analisis_predictivo')
 def analisis_predictivo():
     if 'user_id' not in session:
         return redirect(url_for('index'))
-    is_admin = session.get('is_admin', False)
-    return render_template('analisis_predictivo.html', is_admin=is_admin)
+
+    user = db.session.get(Usuario, session['user_id'])
+    if not user or not user.es_administrador:
+        flash('Acceso restringido a administradores.', 'danger')
+        return redirect(url_for('dashboard'))
+
+    hoy = datetime.now().date()
+    todas = Solicitud.query.all()
+
+    gpu_activas = []
+    pendientes = []
+    for s in todas:
+        if _estado_mostrar(s, hoy) == 'ACEPTADA' and (_gpu_score(s.software_requerido, s.detalles_mv) >= 4 or s.acceso_nodos):
+            gpu_activas.append(s)
+        elif s.estado == 'PENDIENTE' and (_gpu_score(s.software_requerido, s.detalles_mv) >= 4 or s.acceso_nodos):
+            pendientes.append(s)
+
+    # ── Ocupante actual de C4 (el exclusivo, uso intensivo) ──
+    ocupando_hoy = [s for s in gpu_activas if s.fecha_inicio and s.fecha_finalizacion_estimada
+                    and s.fecha_inicio <= hoy <= s.fecha_finalizacion_estimada]
+    c4_ocupante = max(ocupando_hoy, key=lambda s: s.fecha_finalizacion_estimada) if ocupando_hoy else None
+
+    if c4_ocupante:
+        dias_rest = (c4_ocupante.fecha_finalizacion_estimada - hoy).days
+        total = max((c4_ocupante.fecha_finalizacion_estimada - c4_ocupante.fecha_inicio).days, 1)
+        transcurridos = max((hoy - c4_ocupante.fecha_inicio).days, 0)
+        progreso = min(int(transcurridos / total * 100), 100)
+        c4 = {
+            'estado': 'OCUPADO',
+            'ocupante': c4_ocupante,
+            'progreso': progreso,
+            'dias_restantes': dias_rest,
+            'fecha_liberacion': c4_ocupante.fecha_finalizacion_estimada,
+            'confianza': _confianza_liberacion(dias_rest),
+        }
+    else:
+        c4 = {
+            'estado': 'DISPONIBLE',
+            'ocupante': None,
+            'progreso': 0,
+            'dias_restantes': 0,
+            'fecha_liberacion': None,
+            'confianza': 0,
+        }
+
+    # ── Proyección de saturación a 14 días ──
+    labels, valores = [], []
+    pico = (None, 0)
+    for i in range(14):
+        d = hoy + timedelta(days=i)
+        count = sum(1 for s in gpu_activas
+                    if s.fecha_inicio and s.fecha_finalizacion_estimada
+                    and s.fecha_inicio <= d <= s.fecha_finalizacion_estimada)
+        labels.append(d.strftime('%d/%m'))
+        valores.append(count)
+        if count > pico[1]:
+            pico = (d.strftime('%d/%m'), count)
+
+    total_gpus = 4
+    gpus_ocupadas = min(len(gpu_activas), total_gpus)
+    saturacion_pct = int(gpus_ocupadas / total_gpus * 100)
+    nivel = 'ALTO' if saturacion_pct >= 75 else ('MEDIO' if saturacion_pct >= 40 else 'BAJO')
+
+    # ── Ranking de demanda: quién intentará acaparar C4 ──
+    candidatos = []
+    for s in todas:
+        score = _gpu_score(s.software_requerido, s.detalles_mv)
+        if score > 0:
+            candidatos.append({
+                'id_solicitud': s.id_solicitud,
+                'nombre_solicitante': s.nombre_solicitante,
+                'correo_solicitante': s.correo_solicitante,
+                'nombre_proyecto': s.nombre_proyecto,
+                'software': s.software_requerido,
+                'estado': _estado_mostrar(s, hoy),
+                'score': score,
+                'fecha_inicio': s.fecha_inicio,
+            })
+    candidatos.sort(key=lambda x: x['score'], reverse=True)
+    demanda = candidatos[:6]
+
+    # ── Cola de trabajos (estilo sacct) ──
+    cola = []
+    for s in gpu_activas:
+        duracion = (s.fecha_finalizacion_estimada - s.fecha_inicio).days if s.fecha_inicio and s.fecha_finalizacion_estimada else 0
+        cola.append({
+            'job_id': 'C4-JOB-%03d' % s.id_solicitud,
+            'proyecto': s.nombre_proyecto,
+            'usuario': s.nombre_solicitante,
+            'estado': 'RUNNING' if c4_ocupante and c4_ocupante.id_solicitud == s.id_solicitud else 'QUEUED',
+            'gpu': 1,
+            'inicio': s.fecha_inicio,
+            'fin': s.fecha_finalizacion_estimada,
+            'duracion_dias': duracion,
+            'prioridad': 100 + _gpu_score(s.software_requerido, s.detalles_mv),
+        })
+    for s in pendientes:
+        score = _gpu_score(s.software_requerido, s.detalles_mv)
+        antiguedad = max((hoy - (s.fecha_solicitud if isinstance(s.fecha_solicitud, datetime) else (datetime.combine(s.fecha_solicitud, datetime.min.time()) if s.fecha_solicitud else hoy))).days, 0)
+        duracion = (s.fecha_finalizacion_estimada - s.fecha_inicio).days if s.fecha_inicio and s.fecha_finalizacion_estimada else 0
+        cola.append({
+            'job_id': 'C4-JOB-%03d' % s.id_solicitud,
+            'proyecto': s.nombre_proyecto,
+            'usuario': s.nombre_solicitante,
+            'estado': 'PENDING',
+            'gpu': 1,
+            'inicio': s.fecha_inicio,
+            'fin': s.fecha_finalizacion_estimada,
+            'duracion_dias': duracion,
+            'prioridad': score * 10 + antiguedad,
+        })
+    cola.sort(key=lambda x: (0 if x['estado'] == 'RUNNING' else 1, -x['prioridad']))
+
+    # ── Fair-share por usuario ──
+    from collections import Counter
+    por_usuario = Counter()
+    for s in gpu_activas + pendientes:
+        por_usuario[(s.nombre_solicitante or 'Desconocido', s.correo_solicitante or '')] += 1
+    total_demanda = sum(por_usuario.values()) or 1
+    fairshare = []
+    for (nombre, correo), n in por_usuario.most_common():
+        cuota = int(n / total_demanda * 100)
+        fairshare.append({
+            'nombre': nombre,
+            'correo': correo,
+            'solicitudes': n,
+            'cuota': cuota,
+            'nivel': 'ALTO' if cuota >= 40 else ('MEDIO' if cuota >= 20 else 'NORMAL'),
+        })
+
+    recomendaciones = []
+    if c4['estado'] == 'OCUPADO':
+        recomendaciones.append(
+            'Limitar a 1 trabajo GPU activo por usuario en C4 y aplicar fair-share dinámico del 40% para evitar acaparamiento.')
+    if pendientes:
+        recomendaciones.append(
+            'Activar notificación automática a los %d investigadores en cola cuando C4 esté próximo a liberarse.' % len(pendientes))
+    recomendaciones.append(
+        'Revisar los %d candidatos de mayor demanda y validar que sus cargas sean realmente incompatibles con CPU.' % len(demanda))
+    if nivel == 'ALTO':
+        recomendaciones.append(
+            'Saturación prevista ALTA: evaluar reservar slots GPU por turnos o priorizar proyectos docentes urgentes.')
+    else:
+        recomendaciones.append(
+            'Saturación controlada: mantener la política actual y monitorear semanalmente el historial sacct.')
+
+    return render_template(
+        'analisis_predictivo.html',
+        is_admin=True,
+        c4=c4,
+        labels=labels,
+        valores=valores,
+        pico=pico,
+        total_gpus=total_gpus,
+        gpus_ocupadas=gpus_ocupadas,
+        saturacion_pct=saturacion_pct,
+        nivel=nivel,
+        demanda=demanda,
+        cola=cola,
+        fairshare=fairshare,
+        recomendaciones=recomendaciones,
+        en_cola=len(pendientes),
+    )
+
+@app.route('/analisis_predictivo/notificar-c4', methods=['POST'])
+def notificar_liberacion_c4():
+    if 'user_id' not in session:
+        return redirect(url_for('index'))
+    user = db.session.get(Usuario, session['user_id'])
+    if not user or not user.es_administrador:
+        flash('Acceso restringido a administradores.', 'danger')
+        return redirect(url_for('dashboard'))
+
+    hoy = datetime.now().date()
+    todas = Solicitud.query.all()
+    notificados = 0
+    for s in todas:
+        es_gpu = _gpu_score(s.software_requerido, s.detalles_mv) >= 4 or s.acceso_nodos
+        en_cola_o_activo = _estado_mostrar(s, hoy) == 'ACEPTADA' or s.estado == 'PENDIENTE'
+        if es_gpu and en_cola_o_activo:
+            mensaje = ('Nodo C4 (GPU exclusivo) próximo a liberarse. Su solicitud "%s" podrá ejecutarse pronto.'
+                       % (s.nombre_proyecto or 'sin título'))
+            n = Notificacion(id_usuario_destino=s.id_usuario_solicitante, mensaje=mensaje, tipo='ESTADO')
+            db.session.add(n)
+            notificados += 1
+    db.session.commit()
+    flash('Notificación de liberación de C4 enviada a %d investigadores.' % notificados, 'success')
+    return redirect(url_for('analisis_predictivo'))
 
 @app.route('/arquitectura')
 def arquitectura():
@@ -1329,6 +1589,75 @@ def actualizar_foto():
         flash('Formato de archivo no permitido', 'danger')
         
     return redirect(url_for('perfil'))
+
+# ═══════════════════════════════════════════════════════════════════════
+#   CONFIGURACIÓN DEL SISTEMA — nombre del producto e icono (logo)
+# ═══════════════════════════════════════════════════════════════════════
+
+@app.route('/configuracion')
+def configuracion():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    user = db.session.get(Usuario, session['user_id'])
+    unread_count, unread_notifs = get_unread_notifications(session['user_id'])
+    cfg = get_configuracion()
+    return render_template('configuracion.html', user=user, is_admin=True,
+                           unread_count=unread_count, unread_notifs=unread_notifs,
+                           config=cfg)
+
+@app.route('/configuracion/guardar', methods=['POST'])
+def guardar_configuracion():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    cfg = get_configuracion()
+    logo_dir = os.path.join(app.root_path, 'static', 'img')
+
+    # Actualizar nombre del producto
+    nombre = request.form.get('nombre_producto', '').strip()
+    if nombre:
+        cfg.nombre_producto = nombre
+
+    # Subir/reemplazar logo si se adjuntó una imagen
+    if 'logo' in request.files and request.files['logo'].filename:
+        file = request.files['logo']
+        if file and allowed_file(file.filename):
+            ext = file.filename.rsplit('.', 1)[1].lower()
+            filename = secure_filename(f"logo_producto_{datetime.now().strftime('%Y%m%d%H%M%S')}.{ext}")
+            file.save(os.path.join(logo_dir, filename))
+
+            old = cfg.logo
+            cfg.logo = filename
+            # Eliminar el logo anterior si fue subido por el sistema (no el original)
+            if old and old != 'logo-FNC.png' and old != filename:
+                old_path = os.path.join(logo_dir, old)
+                if os.path.exists(old_path):
+                    try:
+                        os.remove(old_path)
+                    except OSError:
+                        pass
+        else:
+            flash('Formato de archivo no permitido. Use PNG, JPG o GIF.', 'danger')
+            return redirect(url_for('configuracion'))
+
+    # Restaurar el logo por defecto
+    if request.form.get('logo_default'):
+        old = cfg.logo
+        cfg.logo = 'logo-FNC.png'
+        if old and old != 'logo-FNC.png':
+            old_path = os.path.join(logo_dir, old)
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+
+    db.session.commit()
+    flash('Configuración del sistema actualizada correctamente.', 'success')
+    return redirect(url_for('configuracion'))
 
 @app.after_request
 def no_cache(response):
@@ -1994,4 +2323,10 @@ def ws_disconnect():
 
 
 if __name__ == '__main__':
+    with app.app_context():
+        try:
+            # Crea la tabla de configuración del sistema si aún no existe
+            db.create_all()
+        except Exception:
+            pass
     socketio.run(app, debug=True, port=5000, allow_unsafe_werkzeug=True)

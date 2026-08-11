@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FNOGUERA CLUSTER | Sistema de Gesti&oacute;n de Cl&uacute;ster</title>
+    <title>{{ config.nombre_producto }} | Sistema de Gesti&oacute;n de Cl&uacute;ster</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/logo-FNC.png') }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
 </head>
 <body>
 
@@ -19,7 +19,7 @@
             <span class="d-brand-icon">
                 <i class="fas fa-server"></i>
             </span>
-            <span class="d-brand-text">FNOGUERA<span class="d-brand-accent"> CLUSTER</span></span>
+            <span class="d-brand-text">{{ config.nombre_producto }}</span>
         </a>
         <div class="d-nav-links" id="navLinks">
             <a href="#circulo-de-oro" class="d-nav-link">Golden Circle</a>
@@ -401,7 +401,7 @@
         <div class="d-footer-grid">
             <div class="d-footer-brand">
                 <span class="d-brand-icon"><i class="fas fa-server"></i></span>
-                <span class="d-brand-text">FNOGUERA<span class="d-brand-accent"> CLUSTER</span></span>
+                <span class="d-brand-text">{{ config.nombre_producto }}</span>
                 <p>Sistema de Gesti&oacute;n de Cl&uacute;ster &middot; Trabajo Final de Grado &middot; 2026</p>
             </div>
             <div class="d-footer-links">

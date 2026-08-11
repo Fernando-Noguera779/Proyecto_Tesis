@@ -1,0 +1,1539 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ config.nombre_producto }} - Análisis Predictivo de Licencias</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
+    <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700;800&display=swap');
+        * { font-family: 'Inter', system-ui, sans-serif; }
+
+        body::after {
+            content: '';
+            position: fixed; inset: 0;
+            background-image:
+                radial-gradient(circle at 20% 50%, rgba(99,102,241,0.04) 0%, transparent 50%),
+                radial-gradient(circle at 80% 20%, rgba(16,185,129,0.04) 0%, transparent 50%);
+            pointer-events: none; z-index: 0;
+        }
+        main.main-content { position: relative; z-index: 1; }
+
+        /* ════════════════════════════════════════════════════════════════════
+           ALIASES DE COLOR (heredan la paleta global de style.css)
+        ════════════════════════════════════════════════════════════════════ */
+        :root {
+            --pred-bg: var(--bg-dark);
+            --pred-card: var(--card-bg);
+            --pred-card2: var(--secondary-color);
+            --pred-border: var(--glass-border);
+            --pred-text: var(--text-main);
+            --pred-muted: var(--text-muted);
+            --pred-accent: var(--primary-color);
+            --track: #e2e8f0;
+            --accent-soft: rgba(26, 54, 104, 0.10);
+            --red: #dc2626;     --red-bg: rgba(220, 38, 38, .10);
+            --orange: #ea580c;  --orange-bg: rgba(234, 88, 12, .10);
+            --yellow: #a16207;  --yellow-bg: rgba(202, 138, 4, .14);
+            --green: #15803d;   --green-bg: rgba(22, 163, 74, .12);
+            --shadow: 0 4px 24px rgba(15, 23, 42, .06);
+        }
+        [data-theme="dark"] {
+            --track: #334155;
+            --accent-soft: rgba(96, 165, 250, 0.16);
+            --red: #f87171;     --red-bg: rgba(248, 113, 113, .14);
+            --orange: #fb923c;  --orange-bg: rgba(251, 146, 60, .14);
+            --yellow: #fbbf24;  --yellow-bg: rgba(251, 191, 36, .14);
+            --green: #34d399;   --green-bg: rgba(52, 211, 153, .14);
+            --shadow: 0 4px 24px rgba(0, 0, 0, .35);
+        }
+
+        #dashboard { max-width: 1240px; margin: 0 auto; }
+        h1 { font-size: 1.35rem; letter-spacing: -.2px; }
+        h2 { font-size: 1.05rem; }
+        .xs { font-size: .78rem; }
+
+        /* ════════════════════════════════════════════════════════════════════
+           BOTONES (pbtn, evita conflicto con .btn de Bootstrap)
+        ════════════════════════════════════════════════════════════════════ */
+        .pbtn {
+            border: none; border-radius: 10px; padding: 9px 14px;
+            font-weight: 600; font-size: .82rem; cursor: pointer;
+            display: inline-flex; align-items: center; gap: 7px;
+            transition: transform .15s ease, box-shadow .2s ease, background .2s ease;
+        }
+        .pbtn:hover { transform: translateY(-1px); }
+        .pbtn:active { transform: translateY(0); }
+        .pbtn:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+        .pbtn-primary { background: var(--pred-accent); color: #fff; box-shadow: 0 4px 14px var(--accent-soft); }
+        .pbtn-primary:hover { background: var(--primary-light, var(--pred-accent)); }
+        .pbtn-ghost { background: var(--pred-card); color: var(--pred-text); border: 1px solid var(--pred-border); }
+        .pbtn-outline { background: var(--pred-card); color: var(--pred-accent); border: 1px solid var(--pred-accent); }
+        .pbtn-outline:hover { background: var(--accent-soft); }
+        .pbtn-sm { padding: 6px 10px; font-size: .74rem; border-radius: 8px; }
+        .pbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
+
+        /* ════════════════════════════════════════════════════════════════════
+           ALERTA GLOBAL
+        ════════════════════════════════════════════════════════════════════ */
+        .pred-alert {
+            display: flex; align-items: center; gap: 12px;
+            border-radius: 14px; padding: 13px 16px; margin-bottom: 18px;
+            border: 1px solid var(--pred-border);
+            font-weight: 600; font-size: .87rem;
+            box-shadow: var(--shadow);
+            animation: fadeUp .5s ease both;
+        }
+        .pred-alert.hidden { display: none; }
+        .pred-alert .icon { font-size: 1.1rem; }
+        .pred-alert-red    { background: var(--red-bg);    color: var(--red);    border-color: var(--red); }
+        .pred-alert-orange { background: var(--orange-bg); color: var(--orange); border-color: var(--orange); }
+        .pred-alert-yellow { background: var(--yellow-bg); color: var(--yellow); border-color: var(--yellow); }
+        .pred-alert-green  { background: var(--green-bg);  color: var(--green);  border-color: var(--green); }
+
+        /* ════════════════════════════════════════════════════════════════════
+           PANELES
+        ════════════════════════════════════════════════════════════════════ */
+        .panel {
+            background: var(--pred-card);
+            border: 1px solid var(--pred-border);
+            border-radius: 16px;
+            padding: 18px;
+            box-shadow: var(--shadow);
+            margin-bottom: 18px;
+        }
+        .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+        .panel-head .sub { color: var(--pred-muted); font-size: .78rem; }
+        .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px; }
+        .charts-grid .panel { margin-bottom: 0; }
+        .chart-panel.span2 { grid-column: 1 / -1; }
+        .chart-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+        .chart-title select {
+            background: var(--pred-card2); color: var(--pred-text); border: 1px solid var(--pred-border);
+            border-radius: 8px; padding: 5px 8px; font-size: .78rem; cursor: pointer;
+        }
+        .chart-box { position: relative; height: 320px; }
+
+        /* ════════════════════════════════════════════════════════════════════
+           TARJETAS DE SOFTWARE (sw-card, evita conflicto con .card de Bootstrap)
+        ════════════════════════════════════════════════════════════════════ */
+        .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; margin-bottom: 18px; }
+        .sw-card {
+            background: var(--pred-card);
+            border: 1px solid var(--pred-border);
+            border-top: 4px solid var(--sw, var(--pred-accent));
+            border-radius: 16px;
+            padding: 18px;
+            box-shadow: var(--shadow);
+            animation: fadeUp .55s ease both;
+            transition: transform .2s ease, box-shadow .25s ease;
+        }
+        .sw-card:nth-child(1) { animation-delay: .05s; }
+        .sw-card:nth-child(2) { animation-delay: .15s; }
+        .sw-card:nth-child(3) { animation-delay: .25s; }
+        .sw-card:hover { transform: translateY(-3px); box-shadow: 0 12px 32px rgba(0, 0, 0, .12); }
+        .sw-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+        .sw-name { display: flex; align-items: center; gap: 8px; font-weight: 800; }
+        .sw-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--sw, var(--pred-accent)); box-shadow: 0 0 0 4px var(--sw-soft, transparent); }
+        .rec-box { text-align: center; padding: 14px 0 10px; }
+        .rec-num { font-size: 3rem; font-weight: 800; line-height: 1; letter-spacing: -1px; }
+        .rec-label { display: block; color: var(--pred-muted); font-size: .74rem; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; margin-top: 6px; }
+        .range-line { text-align: center; font-size: .86rem; font-weight: 600; color: var(--pred-muted); padding-bottom: 12px; }
+        .meta-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 14px; border-top: 1px dashed var(--pred-border); padding-top: 12px; }
+        .meta-grid > div { display: flex; justify-content: space-between; gap: 6px; font-size: .78rem; }
+        .meta-grid span { color: var(--pred-muted); }
+        .meta-grid b { font-weight: 700; }
+
+        /* ════════════════════════════════════════════════════════════════════
+           CHIPS DE ALERTA
+        ════════════════════════════════════════════════════════════════════ */
+        .chip {
+            display: inline-flex; align-items: center; gap: 6px;
+            font-size: .68rem; font-weight: 800; letter-spacing: .6px;
+            text-transform: uppercase; padding: 4px 10px; border-radius: 50px;
+            white-space: nowrap;
+        }
+        .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+        .chip-verde   { background: var(--green-bg);  color: var(--green); }
+        .chip-amarilla{ background: var(--yellow-bg); color: var(--yellow); }
+        .chip-naranja { background: var(--orange-bg); color: var(--orange); }
+        .chip-roja    { background: var(--red-bg);    color: var(--red); }
+        .chip-roja .dot, .chip-amarilla .dot, .chip-naranja .dot { animation: blink 1.6s infinite; }
+        @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+
+        /* ════════════════════════════════════════════════════════════════════
+           PARÁMETROS
+        ════════════════════════════════════════════════════════════════════ */
+        .params-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+        .param-panel {
+            background: var(--pred-card2);
+            border: 1px solid var(--pred-border);
+            border-radius: 14px;
+            padding: 14px 16px;
+        }
+        .param-panel legend, .param-panel h4 { font-weight: 800; font-size: .86rem; display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+        .range-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 10px; }
+        .range-row label, .num-row label { font-size: .74rem; color: var(--pred-muted); font-weight: 600; }
+        .range-row label em { font-style: normal; opacity: .75; }
+        .range-row b { font-size: .84rem; font-weight: 700; }
+        input[type="range"] { width: 100%; accent-color: var(--sw, var(--pred-accent)); cursor: pointer; margin-top: 4px; }
+        .num-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; }
+        .num-row input[type="number"] {
+            background: var(--pred-card); color: var(--pred-text);
+            border: 1px solid var(--pred-border); border-radius: 8px;
+            padding: 6px 9px; font-size: .84rem; font-weight: 600; width: 110px;
+        }
+        .num-row input[type="number"]:focus { outline: 2px solid var(--accent-soft); border-color: var(--pred-accent); }
+        .global-controls {
+            display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px;
+            margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--pred-border);
+        }
+        .global-controls .field { display: flex; flex-direction: column; gap: 5px; }
+        .global-controls .field label { font-size: .74rem; color: var(--pred-muted); font-weight: 600; }
+        .global-controls select {
+            background: var(--pred-card); color: var(--pred-text);
+            border: 1px solid var(--pred-border); border-radius: 8px;
+            padding: 7px 10px; font-size: .84rem; font-weight: 600; cursor: pointer;
+        }
+        .global-controls .pbtn { margin-left: auto; padding: 10px 20px; }
+
+        /* Barra de progreso de la simulación (mc- para evitar .progress de Bootstrap) */
+        .mc-progress-wrap { display: none; margin-top: 14px; }
+        .mc-progress-wrap.visible { display: block; animation: fadeUp .3s ease both; }
+        .mc-progress-track { height: 10px; border-radius: 50px; background: var(--track); overflow: hidden; }
+        .mc-progress-bar {
+            height: 100%; width: 0%; border-radius: 50px;
+            background: linear-gradient(90deg, #4f46e5, #0076a8, #00b4d8);
+            background-size: 200% 100%;
+            transition: width .18s ease;
+            animation: shimmer 1.4s linear infinite;
+        }
+        @keyframes shimmer { 0% { background-position: 0% 0; } 100% { background-position: -200% 0; } }
+        .mc-progress-text { display: flex; justify-content: space-between; font-size: .76rem; color: var(--pred-muted); margin-top: 6px; }
+
+        /* ════════════════════════════════════════════════════════════════════
+           AJUSTE MANUAL
+        ════════════════════════════════════════════════════════════════════ */
+        .dev-line { display: flex; align-items: center; gap: 8px; margin-top: 10px; min-height: 24px; }
+        .dev-line .chip { font-size: .74rem; }
+        .btn-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+        .hint { font-size: .74rem; color: var(--pred-muted); margin-bottom: 6px; }
+        .hint b { color: var(--pred-text); }
+
+        /* ════════════════════════════════════════════════════════════════════
+           TABLA HISTÓRICA
+        ════════════════════════════════════════════════════════════════════ */
+        .table-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+        .table-filters select, .table-filters input[type="text"] {
+            background: var(--pred-card); color: var(--pred-text);
+            border: 1px solid var(--pred-border); border-radius: 8px;
+            padding: 6px 10px; font-size: .84rem;
+        }
+        .table-filters input[type="text"] { width: 220px; }
+        .hist-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid var(--pred-border); }
+        .hist-table { width: 100%; border-collapse: collapse; font-size: .82rem; min-width: 680px; }
+        .hist-table thead th {
+            position: sticky; top: 0; z-index: 1;
+            background: var(--pred-card2); color: var(--pred-muted);
+            text-align: left; padding: 10px 12px; font-size: .72rem;
+            text-transform: uppercase; letter-spacing: .5px;
+            cursor: pointer; user-select: none; white-space: nowrap;
+            border-bottom: 1px solid var(--pred-border);
+        }
+        .hist-table thead th:hover { color: var(--pred-accent); }
+        .hist-table thead th .arrow { margin-left: 4px; font-size: .68rem; }
+        .hist-table tbody td { padding: 9px 12px; border-bottom: 1px solid var(--pred-border); white-space: nowrap; }
+        .hist-table tbody tr:hover { background: var(--pred-card2); }
+        .tag-ok { color: var(--green); font-weight: 700; }
+        .tag-fail { color: var(--red); font-weight: 700; }
+        .table-count { color: var(--pred-muted); font-size: .78rem; }
+
+        footer { text-align: center; color: var(--pred-muted); font-size: .74rem; margin-top: 8px; }
+
+        @keyframes fadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+        @media (max-width: 1000px) {
+            .cards-grid, .params-grid { grid-template-columns: 1fr 1fr; }
+            .charts-grid { grid-template-columns: 1fr; }
+            .chart-panel.span2 { grid-column: auto; }
+        }
+        @media (max-width: 620px) {
+            .cards-grid, .params-grid { grid-template-columns: 1fr; }
+            .global-controls .pbtn { margin-left: 0; }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+    <nav class="navbar-institutional" id="sidebar">
+        <div class="navbar-brand-group">
+            <button class="navbar-toggle-btn" id="sidebarToggle" aria-label="Menú">☰</button>
+            <img src="{{ url_for('static', filename='img/' + config.logo) }}" alt="Logo" class="sidebar-logo">
+            <span class="logo-text">{{ config.nombre_producto }}</span>
+        </div>
+
+        {% if user %}
+        <div class="sidebar-user-section">
+            <a href="/perfil">
+                {% if user.foto_perfil and user.foto_perfil != 'default_avatar.png' %}
+                <img src="{{ url_for('static', filename='uploads/' + user.foto_perfil) }}" class="user-avatar" alt="avatar">
+                {% else %}
+                <img src="https://ui-avatars.com/api/?name={{ user.nombre_apellido }}&background=4f46e5&color=fff&size=36&rounded=true&bold=true" class="user-avatar" alt="avatar">
+                {% endif %}
+            </a>
+            <div class="user-info-text">
+                <p class="user-name">{{ user.nombre_apellido.split()[:2]|join(' ') }}</p>
+                <span class="badge user-badge" style="background:rgba(99,102,241,0.2);color:#818cf8;padding:2px 8px;align-self:flex-start">
+                    {% if is_admin %}ADMIN{% else %}USUARIO{% endif %}
+                </span>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="navbar-nav-group">
+            <a href="/dashboard" class="navbar-link">
+                <i class="fas fa-chart-line"></i><span>Resumen</span>
+            </a>
+            <a href="/noticias" class="navbar-link">
+                <i class="fas fa-newspaper"></i><span>Noticias</span>
+            </a>
+            <a href="/proyectos" class="navbar-link">
+                <i class="fas fa-project-diagram"></i><span>Proyectos</span>
+            </a>
+            <a href="/recursos" class="navbar-link">
+                <i class="fas fa-server"></i><span>Recursos</span>
+            </a>
+            <a href="/solicitud" class="navbar-link">
+                <i class="fas fa-file-alt"></i><span>Solicitud</span>
+            </a>
+            <a href="/perfil" class="navbar-link">
+                <i class="fas fa-user"></i><span>Perfil</span>
+            </a>
+            {% if is_admin %}
+            <a href="/usuarios" class="navbar-link">
+                <i class="fas fa-users"></i><span>Usuarios</span>
+            </a>
+            <a href="/cargar-csv" class="navbar-link">
+                <i class="fas fa-file-csv"></i><span>Gestionar Solicitudes</span>
+            </a>
+            <a href="/analisis_predictivo" class="navbar-link active">
+                <i class="fas fa-brain"></i><span>Análisis Predictivo</span>
+            </a>
+            <a href="/configuracion" class="navbar-link">
+                <i class="fas fa-cog"></i><span>Configuración</span>
+            </a>
+            {% endif %}
+        </div>
+
+        <div class="mt-auto" style="position:relative">
+            <button class="sidebar-pin-btn" id="sidebarPinBtn" title="Anclar sidebar">
+                <i class="fas fa-thumbtack"></i>
+            </button>
+        </div>
+    </nav>
+
+    <main class="main-content">
+
+        <!-- ── Top bar (tema, notificaciones, salir) ──────────────────── -->
+        <div class="top-bar">
+            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
+                <i class="fas fa-moon theme-toggle-icon"></i>
+            </button>
+            {% include '_notificaciones.html' %}
+            <a href="/logout" class="top-bar-btn logout" title="Salir">
+                <i class="fas fa-sign-out-alt"></i>
+            </a>
+        </div>
+
+        <!-- ── Flash messages ─────────────────────────────────────────── -->
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+        <div class="alert alert-{{ category }} glass-card border-0 mb-4 d-flex align-items-center gap-3" role="alert">
+            <i class="fas {% if category == 'success' %}fa-check-circle text-success{% elif category == 'danger' %}fa-exclamation-circle text-danger{% elif category == 'warning' %}fa-exclamation-triangle text-warning{% else %}fa-info-circle text-info{% endif %} fa-lg"></i>
+            <span>{{ message }}</span>
+        </div>
+        {% endfor %}
+        {% endif %}
+        {% endwith %}
+
+        <div id="dashboard">
+
+            <!-- ── Cabecera de la página ───────────────────────────────── -->
+            <header class="mb-4 d-flex justify-content-between align-items-start flex-wrap gap-3">
+                <div>
+                    <h2 class="fw-bold"><i class="fas fa-brain me-2 text-primary"></i>Análisis Predictivo · Licencias de Software</h2>
+                    <p class="text-muted mb-0">Predicción de compra de licencias para los nodos C1–C4.</p>
+                </div>
+                <div class="d-flex gap-2 flex-wrap">
+                    <button id="btnCsv" class="pbtn pbtn-outline no-export" title="Exportar resultados de la simulación">
+                        <i class="fas fa-file-csv me-1"></i>Exportar CSV
+                    </button>
+                    <button id="btnPdf" class="pbtn pbtn-outline no-export" title="Generar reporte PDF con gráficos">
+                        <i class="fas fa-file-pdf me-1"></i>Exportar PDF
+                    </button>
+                </div>
+            </header>
+
+            <!-- ── Alerta global (tiempo real) ─────────────────────────── -->
+            <div id="alertBanner" class="pred-alert hidden">
+                <span class="icon">◆</span>
+                <span id="alertMsg"></span>
+            </div>
+
+            <!-- ── Tarjetas principales (se generan por JS) ────────────── -->
+            <section id="cards" class="cards-grid"></section>
+
+            <!-- ── Parámetros configurables ────────────────────────────── -->
+            <section class="panel">
+                <div class="panel-head">
+                    <div>
+                        <h2 class="fw-bold">Parámetros configurables</h2>
+                        <p class="sub">Ajuste λ, duración, tasa de fuga (α), margen y límites por software.</p>
+                    </div>
+                    <button id="btnDefaults" class="pbtn pbtn-ghost pbtn-sm">Restaurar valores por defecto</button>
+                </div>
+                <div id="paramsGrid" class="params-grid"></div>
+
+                <div class="global-controls no-export">
+                    <div class="field">
+                        <label for="serviceLevel">Nivel de servicio</label>
+                        <select id="serviceLevel">
+                            <option value="0.90">90%</option>
+                            <option value="0.95" selected>95%</option>
+                            <option value="0.99">99%</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="iterations">Iteraciones Monte Carlo</label>
+                        <select id="iterations">
+                            <option value="2500">2.500</option>
+                            <option value="5000">5.000</option>
+                            <option value="10000" selected>10.000</option>
+                        </select>
+                    </div>
+                    <button id="btnSimulate" class="pbtn pbtn-primary">
+                        <i class="fas fa-play me-1"></i>Ejecutar Simulación
+                    </button>
+                </div>
+
+                <div class="mc-progress-wrap" id="progressArea">
+                    <div class="mc-progress-track"><div class="mc-progress-bar" id="progressBar"></div></div>
+                    <div class="mc-progress-text">
+                        <span id="progressMsg">Simulando…</span>
+                        <span id="progressPct">0%</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ── Ajuste manual ───────────────────────────────────────── -->
+            <section class="panel">
+                <div class="panel-head">
+                    <div>
+                        <h2 class="fw-bold">Ajuste manual de licencias</h2>
+                        <p class="sub">Sobrescriba la recomendación automática si lo requiere. Se dispara alerta amarilla si difiere &gt;30%.</p>
+                    </div>
+                </div>
+                <div id="manualGrid" class="params-grid"></div>
+            </section>
+
+            <!-- ── Gráficos ────────────────────────────────────────────── -->
+            <section class="charts-grid">
+                <div class="panel chart-panel span2">
+                    <div class="chart-title">
+                        <h3 class="fw-bold">Demanda temporal · próximos 30 días (banda de confianza 80%)</h3>
+                        <span class="sub">Promedio diario de trabajos concurrentes</span>
+                    </div>
+                    <div class="chart-box"><canvas id="chartDemanda"></canvas></div>
+                </div>
+
+                <div class="panel chart-panel">
+                    <div class="chart-title">
+                        <h3 class="fw-bold">Distribución de demanda simulada</h3>
+                        <select id="histSoftware"></select>
+                    </div>
+                    <div class="chart-box"><canvas id="chartHist"></canvas></div>
+                </div>
+
+                <div class="panel chart-panel">
+                    <div class="chart-title">
+                        <h3 class="fw-bold">Comparativa por software</h3>
+                        <span class="sub">Recomendación vs límites</span>
+                    </div>
+                    <div class="chart-box"><canvas id="chartCompare"></canvas></div>
+                </div>
+
+                <div class="panel chart-panel span2">
+                    <div class="chart-title">
+                        <h3 class="fw-bold">Sensibilidad de la recomendación (estimación rápida Erlang)</h3>
+                        <select id="sensSoftware"></select>
+                    </div>
+                    <div class="chart-box"><canvas id="chartSens"></canvas></div>
+                </div>
+            </section>
+
+            <!-- ── Tabla histórica simulada ────────────────────────────── -->
+            <section class="panel">
+                <div class="panel-head">
+                    <div>
+                        <h2 class="fw-bold">Historial de trabajos (ejemplo)</h2>
+                        <p class="sub">20 registros simulados · clic en encabezados para ordenar</p>
+                    </div>
+                    <span class="table-count" id="tableCount"></span>
+                </div>
+                <div class="table-filters">
+                    <select id="filterSoftware">
+                        <option value="todos">Todos los softwares</option>
+                    </select>
+                    <input type="text" id="filterText" placeholder="Buscar (software, estado, fecha…)">
+                </div>
+                <div class="hist-table-wrap">
+                    <table class="hist-table">
+                        <thead>
+                            <tr>
+                                <th data-key="fecha">Fecha/Hora <span class="arrow"></span></th>
+                                <th data-key="software">Software <span class="arrow"></span></th>
+                                <th data-key="duracion">Duración (min) <span class="arrow"></span></th>
+                                <th data-key="cpus">CPUs <span class="arrow"></span></th>
+                                <th data-key="ram">RAM (GB) <span class="arrow"></span></th>
+                                <th data-key="gpu">GPU <span class="arrow"></span></th>
+                                <th data-key="estado">Estado <span class="arrow"></span></th>
+                            </tr>
+                        </thead>
+                        <tbody id="tableBody"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <footer>Modelo: Erlang (estimación rápida) + Monte Carlo 10.000 iteraciones sobre 720 h (30 días) · Simulación en memoria, sin datos externos.</footer>
+        </div>
+    </main>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+    (function () {
+        'use strict';
+
+        /* ════════════════════════════════════════════════════════════════════
+           CONFIGURACIÓN DEL CLUSTER Y SOFTWARES
+        ════════════════════════════════════════════════════════════════════ */
+        /* Para añadir más softwares solo agregue una entrada aquí: clave, nombre
+           visible, color y parámetros por defecto (λ, duración, α, margen, límites).
+           El `hist` define los rangos usados en el historial de ejemplo. */
+        const SOFTWARES = [
+            { key: 'matlab',     nombre: 'MATLAB',     color: '#0076A8', def: { lambda: 6.0, duracion: 1.5, alpha: 0.15, margen: 0.20, lmin: 5,  lmax: 20 }, hist: { min: 30, max: 300, cpus: [8, 16, 32],     ram: [16, 32, 64],   gpu: 0.05 } },
+            { key: 'ansys',      nombre: 'ANSYS',      color: '#FF6A00', def: { lambda: 3.0, duracion: 4.0, alpha: 0.10, margen: 0.20, lmin: 8,  lmax: 25 }, hist: { min: 90, max: 480, cpus: [16, 32],        ram: [32, 64, 128],  gpu: 0.10 } },
+            { key: 'tensorflow', nombre: 'TensorFlow', color: '#FF6F00', def: { lambda: 1.0, duracion: 2.0, alpha: 0.08, margen: 0.20, lmin: 2,  lmax: 10 }, hist: { min: 60, max: 360, cpus: [8, 16],          ram: [8, 16, 32],    gpu: 0.95 } },
+            { key: 'cpp',        nombre: 'C++',        color: '#00599C', def: { lambda: 2.0, duracion: 1.0, alpha: 0.05, margen: 0.20, lmin: 4,  lmax: 15 }, hist: { min: 20, max: 180, cpus: [4, 8, 16],        ram: [8, 16, 32],    gpu: 0.0 } }
+        ];
+        const HORAS = 720;          // 30 días
+        const NQ    = 8192;         // puntos de la tabla de cuantiles LogNormal
+        const SIGMA_DUR = 0.3;      // sigma de la LogNormal de duración
+
+        /* ════════════════════════════════════════════════════════════════════
+           ESTADO GLOBAL
+        ════════════════════════════════════════════════════════════════════ */
+        const state = {
+            manual: {},      // por software: licencias manuales (null = automático)
+            results: {},     // por software: {maxValues, L_auto, L_compra, p90, p95, p99, media, mediana, alert, daily[]}
+            charts: {},      // instancias de Chart.js
+            table: { sortKey: 'fecha', dir: -1, sw: 'todos', q: '' },
+            busy: false,
+            lastRun: null
+        };
+
+        /* ════════════════════════════════════════════════════════════════════
+           PRNG SEMILLADO (mulberry32) — resultados reproducibles
+        ════════════════════════════════════════════════════════════════════ */
+        function mulberry32(seed) {
+            let a = seed >>> 0;
+            return function () {
+                a |= 0;
+                a = (a + 0x6D2B79F5) | 0;
+                let t = Math.imul(a ^ (a >>> 15), 1 | a);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           DISTRIBUCIONES DE PROBABILIDAD
+        ════════════════════════════════════════════════════════════════════ */
+
+        // Inversa normal aproximada (Acklam) para construir la tabla de cuantiles
+        function normInv(p) {
+            const a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
+            const b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
+            const c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
+            const d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+            const pl = 0.02425;
+            let q, r;
+            if (p < pl) {
+                q = Math.sqrt(-2 * Math.log(p));
+                return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+            } else if (p > 1 - pl) {
+                q = Math.sqrt(-2 * Math.log(1 - p));
+                return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+            } else {
+                q = p - 0.5;
+                r = q * q;
+                return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+            }
+        }
+
+        // Tabla de cuantiles de la LogNormal(media, sigma): mu = ln(media) - sigma²/2
+        function buildQuantileTable(media, sigma, n) {
+            const mu = Math.log(media) - (sigma * sigma) / 2;
+            const tab = new Float64Array(n);
+            for (let i = 0; i < n; i++) {
+                tab[i] = Math.exp(mu + sigma * normInv((i + 0.5) / n));
+            }
+            return tab;
+        }
+
+        // CDF de Poisson(λ) para muestreo rápido por búsqueda binaria
+        function buildPoissonCdf(lambda, k) {
+            const cdf = new Float64Array(k + 1);
+            let term = Math.exp(-lambda), sum = 0;
+            for (let i = 0; i <= k; i++) {
+                sum += term;
+                cdf[i] = sum;
+                term *= lambda / (i + 1);
+            }
+            return cdf;
+        }
+
+        // Muestra Poisson(λ) mediante inversión sobre la CDF precalculada
+        function poissonDraw(cdf, k, rng) {
+            const u = rng();
+            let lo = 0, hi = k + 1;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (cdf[mid] < u) lo = mid + 1; else hi = mid;
+            }
+            return lo;
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           ERLANG (estimación rápida) — fórmula especificada:
+           P_pérdida = (ρ^L / L!) / Σ_{k=0..L} ρ^k / k!,  con ρ = λ × duración_media
+        ════════════════════════════════════════════════════════════════════ */
+        function erlangLoss(rho, L) {
+            let term = 1, sum = 1;
+            for (let k = 1; k <= L; k++) {
+                term *= rho / k;
+                sum += term;
+            }
+            return term / sum;
+        }
+
+        // Menor L tal que la probabilidad de pérdida ≤ (1 - nivelServicio)
+        function erlangRequired(rho, nivelServicio, cap) {
+            const target = 1 - nivelServicio;
+            const maxL = cap || 2000;
+            let L = Math.max(0, Math.ceil(rho));
+            while (L < maxL && erlangLoss(rho, L) > target) L++;
+            return L;
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           ESTADÍSTICOS
+        ════════════════════════════════════════════════════════════════════ */
+        function percentil(vals, p) {
+            const n = vals.length;
+            const idx = Math.min(n - 1, Math.max(0, Math.floor(p * (n - 1))));
+            return vals[idx];
+        }
+        function media(vals) {
+            let s = 0;
+            for (let i = 0; i < vals.length; i++) s += vals[i];
+            return s / vals.length;
+        }
+        function mediana(sorted) {
+            const n = sorted.length, m = n >> 1;
+            return n % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           SIMULACIÓN MONTE CARLO
+           Por iteración: llegadas Poisson(λ) cada hora durante 720 h; duración
+           LogNormal(media, 0.3); con probabilidad α la duración se trunca a
+           Uniforme(0, duración). Se guarda el MÁXIMO de trabajos concurrentes.
+
+           Nota: equivale exactamente al pseudocódigo de referencia (cola +
+           filtro `fin > t`), pero en O(1) por hora usando "cubos" de fin: un
+           trabajo con fin = f se libera en la hora ceil(f), igual que el filtro.
+        ════════════════════════════════════════════════════════════════════ */
+        async function simulateWithProgress(p, rng, nIter, onProg) {
+            const tab = buildQuantileTable(p.duracion, SIGMA_DUR, NQ);
+            const cdf = buildPoissonCdf(p.lambda, 40);
+            const ends = new Int32Array(HORAS + 80);
+            const maxValues = new Float64Array(nIter);
+            const invAlpha = p.alpha > 0 ? 1 / p.alpha : 0;
+            const BATCH = 100;
+
+            for (let start = 0; start < nIter; start += BATCH) {
+                const end = Math.min(start + BATCH, nIter);
+                for (let iter = start; iter < end; iter++) {
+                    ends.fill(0);
+                    let activos = 0, max = 0;
+                    for (let t = 0; t < HORAS; t++) {
+                        const n = poissonDraw(cdf, 40, rng);       // llegadas en la hora t
+                        for (let i = 0; i < n; i++) {
+                            let d = tab[(rng() * NQ) | 0];         // duración LogNormal
+                            const r = rng();                        // fuga: P = α
+                            if (r < p.alpha) d *= r * invAlpha;     // → Uniforme(0, duración)
+                            const idx = (t + d + 1) | 0;            // hora de liberación = ceil(fin)
+                            if (idx <= HORAS + 79) ends[idx]++;
+                        }
+                        activos += n - ends[t];                     // concurrentes en la hora t
+                        if (activos > max) max = activos;
+                    }
+                    maxValues[iter] = max;
+                }
+                if (onProg) onProg(end / nIter);
+                await new Promise(r => setTimeout(r, 0));           // deja respirar a la UI
+            }
+
+            // Estadísticos sobre las iteraciones
+            const sorted = Array.prototype.slice.call(maxValues).sort((a, b) => a - b);
+            const nivel = p.nivelServicio;
+            const p90  = percentil(sorted, 0.90);
+            const p95  = percentil(sorted, nivel);
+            const p99  = percentil(sorted, 0.99);
+            const L_auto = Math.ceil(p95 * (1 + p.margen));         // L_auto = ceil(P95 × (1+margen))
+            const L_compra = Math.max(p.lmin, Math.min(p.lmax, L_auto));
+
+            return {
+                maxValues: maxValues,
+                sorted: sorted,
+                p90: p90, p95: p95, p99: p99,
+                media: media(maxValues),
+                mediana: mediana(sorted),
+                L_auto: L_auto,
+                L_compra: L_compra,
+                rho: p.lambda * p.duracion,
+                daily: simulateDaily(p, rng)                        // proyección de 30 días
+            };
+        }
+
+        // Proyección diaria (para el gráfico de demanda temporal): simula 24 h
+        // por día y registra los concurrentes por hora → media, P10 y P90 (80%).
+        function simulateDaily(p, rng) {
+            const tab = buildQuantileTable(p.duracion, SIGMA_DUR, NQ);
+            const cdf = buildPoissonCdf(p.lambda, 40);
+            const ends = new Int32Array(24 + 80);
+            const invAlpha = p.alpha > 0 ? 1 / p.alpha : 0;
+            const out = [];
+            for (let d = 0; d < 30; d++) {
+                ends.fill(0);
+                let activos = 0;
+                const horas = new Float64Array(24);
+                for (let t = 0; t < 24; t++) {
+                    const n = poissonDraw(cdf, 40, rng);
+                    for (let i = 0; i < n; i++) {
+                        let dur = tab[(rng() * NQ) | 0];
+                        const r = rng();
+                        if (r < p.alpha) dur *= r * invAlpha;
+                        const idx = (t + dur + 1) | 0;
+                        if (idx <= 24 + 79) ends[idx]++;
+                    }
+                    activos += n - ends[t];
+                    horas[t] = activos;
+                }
+                const sorted = Array.prototype.slice.call(horas).sort((a, b) => a - b);
+                out.push({
+                    media: media(horas),
+                    p10: percentil(sorted, 0.10),
+                    p90: percentil(sorted, 0.90)
+                });
+            }
+            return out;
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           LECTURA DE PARÁMETROS DESDE LOS INPUTS
+        ════════════════════════════════════════════════════════════════════ */
+        function readParams(key) {
+            const g = id => document.getElementById(id);
+            return {
+                lambda: parseFloat(g('p-' + key + '-lambda').value) || 0,
+                duracion: parseFloat(g('p-' + key + '-duracion').value) || 0.5,
+                alpha: parseFloat(g('p-' + key + '-alpha').value) || 0,
+                margen: parseFloat(g('p-' + key + '-margen').value) || 0,
+                lmin: Math.max(0, parseInt(g('p-' + key + '-lmin').value) || 0),
+                lmax: Math.max(1, parseInt(g('p-' + key + '-lmax').value) || 1),
+                nivelServicio: parseFloat(document.getElementById('serviceLevel').value) || 0.95
+            };
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           SISTEMA DE ALERTAS
+           ROJA    → L_auto < L_min  (subcompra crítica)
+           NARANJA → L_auto > L_max  (sobrecompra)
+           AMARILLA→ ajuste manual difiere >30% del automático
+           VERDE   → todo normal
+        ════════════════════════════════════════════════════════════════════ */
+        function computeAlert(p, res, manual) {
+            if (res.L_auto < p.lmin) return 'roja';
+            if (res.L_auto > p.lmax) return 'naranja';
+            if (manual !== null && manual !== undefined && manual !== '') {
+                const dev = Math.abs(manual - res.L_compra) / Math.max(res.L_compra, 1);
+                if (dev > 0.30) return 'amarilla';
+            }
+            return 'verde';
+        }
+
+        function alertInfo(tipo) {
+            return {
+                roja:     { label: 'ALERTA ROJA',     chip: 'chip-roja',     cls: 'pred-alert-red',    icon: '⚠' },
+                naranja:  { label: 'ALERTA NARANJA',  chip: 'chip-naranja',  cls: 'pred-alert-orange', icon: '⚠' },
+                amarilla: { label: 'ALERTA AMARILLA', chip: 'chip-amarilla', cls: 'pred-alert-yellow', icon: '▲' },
+                verde:    { label: 'VERDE',           chip: 'chip-verde',    cls: 'pred-alert-green',  icon: '✓' }
+            }[tipo];
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           CONSTRUCCIÓN DE LA INTERFAZ
+        ════════════════════════════════════════════════════════════════════ */
+
+        // --- Tarjetas principales ---
+        function buildCards() {
+            const cont = document.getElementById('cards');
+            cont.innerHTML = SOFTWARES.map(s => `
+                <article class="sw-card" style="--sw:${s.color};--sw-soft:${hexToRgba(s.color, 0.22)}">
+                    <div class="sw-card-top">
+                        <div class="sw-name"><span class="sw-dot"></span><h3>${s.nombre}</h3></div>
+                        <span class="chip" id="chip-${s.key}"><span class="dot"></span>—</span>
+                    </div>
+                    <div class="rec-box">
+                        <div class="rec-num" id="rec-${s.key}" style="color:${s.color}">–</div>
+                        <span class="rec-label">licencias recomendadas</span>
+                    </div>
+                    <div class="range-line" id="range-${s.key}">—</div>
+                    <div class="meta-grid">
+                        <div><span>ρ (Erlangs)</span><b id="m-${s.key}-rho">–</b></div>
+                        <div><span>Tasa de fuga α</span><b id="m-${s.key}-alpha">–</b></div>
+                        <div><span>Margen</span><b id="m-${s.key}-margen">–</b></div>
+                        <div><span>Nivel servicio</span><b id="m-${s.key}-ns">–</b></div>
+                        <div><span>Límite mín.</span><b id="m-${s.key}-lmin">–</b></div>
+                        <div><span>Límite máx.</span><b id="m-${s.key}-lmax">–</b></div>
+                        <div><span>Media</span><b id="m-${s.key}-media">–</b></div>
+                        <div><span>Mediana</span><b id="m-${s.key}-mediana">–</b></div>
+                        <div><span>Percentil 95</span><b id="m-${s.key}-p95">–</b></div>
+                        <div><span>Percentil 99</span><b id="m-${s.key}-p99">–</b></div>
+                        <div><span>L_auto</span><b id="m-${s.key}-lauto">–</b></div>
+                        <div><span>L_compra</span><b id="m-${s.key}-lcompra">–</b></div>
+                    </div>
+                </article>`).join('');
+        }
+
+        // --- Paneles de parámetros (sliders + inputs) ---
+        function buildParams() {
+            const cont = document.getElementById('paramsGrid');
+            const block = s => `
+                <fieldset class="param-panel" style="--sw:${s.color};--sw-soft:${hexToRgba(s.color, 0.22)}">
+                    <legend><span class="sw-dot"></span>${s.nombre}</legend>
+                    <div class="range-row"><label>λ · llegadas/hora <em>(0–20)</em></label><b id="v-${s.key}-lambda">${s.def.lambda.toFixed(1)}</b></div>
+                    <input type="range" id="p-${s.key}-lambda" min="0" max="20" step="0.5" value="${s.def.lambda}">
+                    <div class="range-row"><label>Duración media <em>(h)</em></label><b id="v-${s.key}-duracion">${s.def.duracion.toFixed(1)}</b></div>
+                    <input type="range" id="p-${s.key}-duracion" min="0.5" max="8" step="0.5" value="${s.def.duracion}">
+                    <div class="range-row"><label>Tasa de fuga α <em>(0–50%)</em></label><b id="v-${s.key}-alpha">${(s.def.alpha * 100).toFixed(0)}%</b></div>
+                    <input type="range" id="p-${s.key}-alpha" min="0" max="0.5" step="0.01" value="${s.def.alpha}">
+                    <div class="range-row"><label>Margen de seguridad</label><b id="v-${s.key}-margen">${(s.def.margen * 100).toFixed(0)}%</b></div>
+                    <input type="range" id="p-${s.key}-margen" min="0" max="0.5" step="0.05" value="${s.def.margen}">
+                    <div class="num-row"><label>Límite mínimo (L_min)</label><input type="number" id="p-${s.key}-lmin" min="0" max="500" step="1" value="${s.def.lmin}"></div>
+                    <div class="num-row"><label>Límite máximo (L_max)</label><input type="number" id="p-${s.key}-lmax" min="1" max="500" step="1" value="${s.def.lmax}"></div>
+                </fieldset>`;
+            cont.innerHTML = SOFTWARES.map(block).join('');
+
+            // Actualizar etiquetas al mover los controles
+            SOFTWARES.forEach(s => {
+                const binds = [
+                    ['lambda', v => parseFloat(v).toFixed(1)],
+                    ['duracion', v => parseFloat(v).toFixed(1)],
+                    ['alpha', v => Math.round(parseFloat(v) * 100) + '%'],
+                    ['margen', v => Math.round(parseFloat(v) * 100) + '%']
+                ];
+                binds.forEach(([param, fmt]) => {
+                    const el = document.getElementById('p-' + s.key + '-' + param);
+                    const out = document.getElementById('v-' + s.key + '-' + param);
+                    el.addEventListener('input', () => out.textContent = fmt(el.value));
+                });
+            });
+        }
+
+        // --- Paneles de ajuste manual ---
+        function buildManual() {
+            const cont = document.getElementById('manualGrid');
+            cont.innerHTML = SOFTWARES.map(s => `
+                <div class="param-panel" style="--sw:${s.color};--sw-soft:${hexToRgba(s.color, 0.22)}">
+                    <h4><span class="sw-dot"></span>${s.nombre}</h4>
+                    <p class="hint">Recomendación automática: <b id="ma-${s.key}">–</b></p>
+                    <div class="num-row"><label>Licencias manuales</label><input type="number" id="m-${s.key}" min="0" max="500" step="1" placeholder="Automático"></div>
+                    <div class="dev-line" id="md-${s.key}"></div>
+                    <div class="btn-row">
+                        <button id="mb-${s.key}" class="pbtn pbtn-primary pbtn-sm">Aceptar recomendación</button>
+                        <button id="mr-${s.key}" class="pbtn pbtn-ghost pbtn-sm">Restaurar automático</button>
+                    </div>
+                </div>`).join('');
+
+            SOFTWARES.forEach(s => {
+                const input = document.getElementById('m-' + s.key);
+                input.addEventListener('input', () => {
+                    state.manual[s.key] = input.value === '' ? null : Math.max(0, parseInt(input.value) || 0);
+                    updateCard(s.key);
+                    updateAlertBanner();
+                });
+                document.getElementById('mb-' + s.key).addEventListener('click', () => {
+                    const res = state.results[s.key];
+                    if (!res) return;
+                    input.value = res.L_compra;
+                    state.manual[s.key] = res.L_compra;
+                    updateCard(s.key);
+                    updateAlertBanner();
+                });
+                document.getElementById('mr-' + s.key).addEventListener('click', () => {
+                    input.value = '';
+                    state.manual[s.key] = null;
+                    updateCard(s.key);
+                    updateAlertBanner();
+                });
+            });
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           SELECTORES DINÁMICOS (se llenan desde SOFTWARES)
+        ════════════════════════════════════════════════════════════════════ */
+        function populateSelects() {
+            const hist = document.getElementById('histSoftware');
+            const sens = document.getElementById('sensSoftware');
+            const filtro = document.getElementById('filterSoftware');
+            hist.innerHTML = SOFTWARES.map(s => `<option value="${s.key}">${s.nombre}</option>`).join('');
+            sens.innerHTML = SOFTWARES.map(s => `<option value="${s.key}">${s.nombre}</option>`).join('');
+            SOFTWARES.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.nombre;
+                opt.textContent = s.nombre;
+                filtro.appendChild(opt);
+            });
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           ACTUALIZACIÓN DE TARJETAS
+        ════════════════════════════════════════════════════════════════════ */
+        function updateCard(key) {
+            const s = SOFTWARES.find(x => x.key === key);
+            const res = state.results[key];
+            if (!res) return;
+            const g = id => document.getElementById(id);
+            const p = readParams(key);
+            const manual = state.manual[key];
+            const final = manual !== null ? manual : res.L_compra;
+            const alerta = computeAlert(p, res, manual);
+            const info = alertInfo(alerta);
+
+            g('rec-' + key).textContent = final;
+            g('range-' + key).innerHTML = `Rango de confianza (P90–P99): <b>${res.p90} – ${res.p99} licencias</b>`;
+            g('chip-' + key).className = 'chip ' + info.chip;
+            g('chip-' + key).innerHTML = '<span class="dot"></span>' + info.label;
+
+            g('m-' + key + '-rho').textContent = res.rho.toFixed(2);
+            g('m-' + key + '-alpha').textContent = (p.alpha * 100).toFixed(0) + '%';
+            g('m-' + key + '-margen').textContent = (p.margen * 100).toFixed(0) + '%';
+            g('m-' + key + '-ns').textContent = (p.nivelServicio * 100).toFixed(0) + '%';
+            g('m-' + key + '-lmin').textContent = p.lmin;
+            g('m-' + key + '-lmax').textContent = p.lmax;
+            g('m-' + key + '-media').textContent = res.media.toFixed(2);
+            g('m-' + key + '-mediana').textContent = res.mediana.toFixed(1);
+            g('m-' + key + '-p95').textContent = res.p95;
+            g('m-' + key + '-p99').textContent = res.p99;
+            g('m-' + key + '-lauto').textContent = res.L_auto;
+            g('m-' + key + '-lcompra').textContent = res.L_compra;
+
+            // Panel manual
+            g('ma-' + key).textContent = res.L_compra;
+            const devEl = g('md-' + key);
+            if (manual !== null) {
+                const dev = manual - res.L_compra;
+                const devPct = Math.round(Math.abs(dev) / Math.max(res.L_compra, 1) * 100);
+                const cls = devPct > 30 ? 'chip-roja' : 'chip-verde';
+                const signo = dev >= 0 ? '+' : '';
+                devEl.innerHTML = `<span class="chip ${cls}"><span class="dot"></span>${signo}${dev} licencias (${devPct}%)</span>`;
+            } else {
+                devEl.innerHTML = '<span class="muted small">Sin sobrescritura manual</span>';
+            }
+        }
+
+        function updateAlertBanner() {
+            const order = { roja: 0, naranja: 1, amarilla: 2, verde: 3 };
+            let worst = 'verde', msgs = [];
+            SOFTWARES.forEach(s => {
+                const res = state.results[s.key];
+                if (!res) return;
+                const p = readParams(s.key);
+                const manual = state.manual[s.key];
+                const tipo = computeAlert(p, res, manual);
+                if (order[tipo] < order[worst]) worst = tipo;
+                if (tipo === 'roja') msgs.push(`${s.nombre}: L_auto (${res.L_auto}) &lt; L_min (${p.lmin})`);
+                if (tipo === 'naranja') msgs.push(`${s.nombre}: L_auto (${res.L_auto}) &gt; L_max (${p.lmax})`);
+                if (tipo === 'amarilla') {
+                    const m = manual;
+                    msgs.push(`${s.nombre}: ajuste manual (${m}) difiere &gt;30% del automático (${res.L_compra})`);
+                }
+            });
+            const banner = document.getElementById('alertBanner');
+            const info = alertInfo(worst);
+            banner.className = 'pred-alert ' + info.cls;
+            document.getElementById('alertMsg').textContent =
+                worst === 'verde' ? 'Todo dentro de parámetros normales.'
+                : msgs.join(' · ');
+            document.querySelector('#alertBanner .icon').textContent = info.icon;
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           GRÁFICOS
+        ════════════════════════════════════════════════════════════════════ */
+        function themeColors() {
+            const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+            return {
+                grid: dark ? 'rgba(148,163,184,.12)' : 'rgba(100,116,139,.14)',
+                ticks: dark ? '#94a3b8' : '#64748b',
+                text: dark ? '#e2e8f0' : '#1e293b',
+                tooltipBg: dark ? '#1e293b' : '#0f172a',
+                tooltipText: '#fff'
+            };
+        }
+
+        function baseOptions() {
+            const t = themeColors();
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { labels: { color: t.text, boxWidth: 14, boxHeight: 14, font: { size: 11 } } },
+                    tooltip: {
+                        backgroundColor: t.tooltipBg, titleColor: t.tooltipText, bodyColor: t.tooltipText,
+                        cornerRadius: 8, padding: 10
+                    }
+                },
+                scales: {
+                    x: { ticks: { color: t.ticks, maxRotation: 45 }, grid: { color: t.grid } },
+                    y: { beginAtZero: true, ticks: { color: t.ticks }, grid: { color: t.grid } }
+                }
+            };
+        }
+
+        // Gráfico 1 — Demanda temporal (líneas + banda de confianza 80%)
+        function buildChartDemanda() {
+            const ctx = document.getElementById('chartDemanda').getContext('2d');
+            const charts = state.charts;
+            charts.demanda = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: Array.from({ length: 30 }, (_, i) => 'Día ' + (i + 1)),
+                    datasets: []
+                },
+                options: Object.assign(baseOptions(), {
+                    plugins: {
+                        legend: { labels: { color: themeColors().text, filter: item => item && item.datasetIndex !== undefined && chartDatasetsDemanda()[item.datasetIndex] && chartDatasetsDemanda()[item.datasetIndex].showInLegend !== false } },
+                        tooltip: { backgroundColor: themeColors().tooltipBg, cornerRadius: 8, filter: item => item.datasetIndex !== undefined && chartDatasetsDemanda()[item.datasetIndex] && chartDatasetsDemanda()[item.datasetIndex].showInLegend !== false }
+                    }
+                })
+            });
+        }
+
+        function chartDatasetsDemanda() {
+            return state.charts.demanda ? state.charts.demanda.data.datasets : [];
+        }
+
+        function updateChartDemanda() {
+            const chart = state.charts.demanda;
+            if (!chart) return;
+            const ds = [];
+            SOFTWARES.forEach((s, i) => {
+                const res = state.results[s.key];
+                if (!res) return;
+                const band = hexToRgba(s.color, 0.14);
+                const low = { label: '', data: res.daily.map(d => d.p10), showInLegend: false, borderWidth: 0, pointRadius: 0, tension: .3, borderColor: 'transparent', backgroundColor: 'transparent' };
+                const high = { label: '', data: res.daily.map(d => d.p90), showInLegend: false, borderWidth: 0, pointRadius: 0, tension: .3, borderColor: 'transparent', backgroundColor: 'transparent', fill: { target: { datasetIndex: i * 3 }, above: band } };
+                const mean = { label: s.nombre, data: res.daily.map(d => d.media), borderColor: s.color, backgroundColor: s.color, borderWidth: 2, pointRadius: 0, tension: .3, showInLegend: true };
+                ds.push(low, high, mean);
+            });
+            chart.data.datasets = ds;
+            chart.update();
+        }
+
+        function hexToRgba(hex, a) {
+            const h = hex.replace('#', '');
+            const r = parseInt(h.substring(0, 2), 16), g = parseInt(h.substring(2, 4), 16), b = parseInt(h.substring(4, 6), 16);
+            return `rgba(${r},${g},${b},${a})`;
+        }
+
+        // Gráfico 2 — Histograma de la demanda máxima simulada + línea del percentil
+        const percentileLine = {
+            id: 'percentileLine',
+            afterDatasetsDraw(chart, _args, opts) {
+                if (!opts || opts.value === null || opts.value === undefined) return;
+                const { ctx, chartArea, scales } = chart;
+                const x = scales.x.getPixelForValue(opts.binIndex);
+                ctx.save();
+                ctx.strokeStyle = opts.color;
+                ctx.setLineDash([6, 4]);
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(x, chartArea.top);
+                ctx.lineTo(x, chartArea.bottom);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = opts.color;
+                ctx.font = '700 11px sans-serif';
+                ctx.fillText(opts.label, x + 5, chartArea.top + 14);
+                ctx.restore();
+            }
+        };
+
+        function buildChartHist() {
+            const ctx = document.getElementById('chartHist').getContext('2d');
+            state.charts.hist = new Chart(ctx, {
+                type: 'bar',
+                data: { labels: [], datasets: [] },
+                options: Object.assign(baseOptions(), {
+                    plugins: Object.assign(baseOptions().plugins, { percentileLine: {} }),
+                    scales: Object.assign(baseOptions().scales, {
+                        x: Object.assign(baseOptions().scales.x, { title: { display: true, text: 'Máximo de trabajos concurrentes (30 días)', color: themeColors().ticks, font: { size: 11 } } }),
+                        y: Object.assign(baseOptions().scales.y, { title: { display: true, text: 'Frecuencia', color: themeColors().ticks, font: { size: 11 } } })
+                    })
+                }),
+                plugins: [percentileLine]
+            });
+        }
+
+        function buildHistogram(vals, nbins) {
+            const min = Math.min.apply(null, vals), max = Math.max.apply(null, vals);
+            if (max - min < 1) {
+                return { labels: [max], counts: [vals.length], binWidth: 1 };
+            }
+            const bins = nbins || 14;
+            const binWidth = (max - min) / bins;
+            const counts = new Array(bins).fill(0);
+            const labels = new Array(bins);
+            for (let i = 0; i < vals.length; i++) {
+                const idx = Math.min(bins - 1, Math.floor((vals[i] - min) / binWidth));
+                counts[idx]++;
+            }
+            for (let i = 0; i < bins; i++) {
+                labels[i] = (min + (i + 0.5) * binWidth).toFixed(1);
+            }
+            return { labels, counts, binWidth };
+        }
+
+        function updateChartHist(key) {
+            const chart = state.charts.hist;
+            const res = state.results[key];
+            if (!chart || !res) return;
+            const s = SOFTWARES.find(x => x.key === key);
+            const bins = buildHistogram(res.maxValues, 16);
+            const pct = Math.round(readParams(key).nivelServicio * 100);
+            // Índice del bin que contiene el percentil del nivel de servicio
+            const low = Math.min.apply(null, res.maxValues);
+            const binIdx = Math.min(bins.labels.length - 1, Math.max(0, Math.floor((res.p95 - low) / bins.binWidth)));
+            chart.data.labels = bins.labels;
+            chart.data.datasets = [
+                {
+                    label: 'Frecuencia (simulación)',
+                    data: bins.counts,
+                    backgroundColor: hexToRgba(s.color, 0.65),
+                    hoverBackgroundColor: s.color,
+                    borderRadius: 4,
+                    maxBarThickness: 42
+                }
+            ];
+            // Línea del percentil: la dibuja el plugin en la posición del bin
+            chart.options.plugins.percentileLine = { value: res.p95, binIndex: binIdx, color: s.color, label: 'P' + pct + ' = ' + res.p95 };
+            chart.update();
+        }
+
+        // Gráfico 3 — Comparativa: L_compra / L_auto / L_min / L_max
+        function buildChartCompare() {
+            const ctx = document.getElementById('chartCompare').getContext('2d');
+            state.charts.compare = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: SOFTWARES.map(s => s.nombre),
+                    datasets: []
+                },
+                options: Object.assign(baseOptions(), { scales: Object.assign(baseOptions().scales, { x: Object.assign(baseOptions().scales.x, { grid: { display: false } }) }) })
+            });
+        }
+
+        function updateChartCompare() {
+            const chart = state.charts.compare;
+            if (!chart) return;
+            chart.data.labels = SOFTWARES.map(s => s.nombre);
+            chart.data.datasets = [
+                { label: 'L_compra', data: SOFTWARES.map(s => state.results[s.key] ? state.results[s.key].L_compra : 0), backgroundColor: SOFTWARES.map(s => s.color), borderRadius: 6, maxBarThickness: 34 },
+                { label: 'L_auto', data: SOFTWARES.map(s => state.results[s.key] ? state.results[s.key].L_auto : 0), backgroundColor: SOFTWARES.map(s => hexToRgba(s.color, 0.45)), borderRadius: 6, maxBarThickness: 34 },
+                { label: 'L_min', data: SOFTWARES.map(s => readParams(s.key).lmin), backgroundColor: 'rgba(148,163,184,.55)', borderRadius: 6, maxBarThickness: 34 },
+                { label: 'L_max', data: SOFTWARES.map(s => readParams(s.key).lmax), backgroundColor: 'rgba(100,116,139,.4)', borderRadius: 6, maxBarThickness: 34 }
+            ];
+            chart.update();
+        }
+
+        // Gráfico 4 — Sensibilidad: recomendación vs λ y α (Erlang, estimación rápida)
+        function buildChartSens() {
+            const ctx = document.getElementById('chartSens').getContext('2d');
+            state.charts.sens = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: []
+                },
+                options: Object.assign(baseOptions(), {
+                    plugins: Object.assign(baseOptions().plugins, { legend: { labels: { color: themeColors().text } } }),
+                    scales: Object.assign(baseOptions().scales, {
+                        x: Object.assign(baseOptions().scales.x, { title: { display: true, text: 'Tasa de fuga α', color: themeColors().ticks, font: { size: 11 } } }),
+                        y: Object.assign(baseOptions().scales.y, { title: { display: true, text: 'Licencias recomendadas (L)', color: themeColors().ticks, font: { size: 11 } } })
+                    })
+                })
+            });
+        }
+
+        function updateChartSens(key) {
+            const chart = state.charts.sens;
+            if (!chart) return;
+            const p = readParams(key);
+            const s = SOFTWARES.find(x => x.key === key);
+            const alphas = Array.from({ length: 11 }, (_, i) => i * 0.05);
+            const mults = [0.5, 0.75, 1, 1.5, 2];
+            chart.data.labels = alphas.map(a => (a * 100).toFixed(0) + '%');
+            chart.data.datasets = mults.map((m, i) => {
+                const data = alphas.map(a => {
+                    const rhoEff = p.lambda * m * p.duracion * (1 - a * 0.5);
+                    return Math.ceil(erlangRequired(rhoEff, p.nivelServicio) * (1 + p.margen));
+                });
+                return {
+                    label: 'λ × ' + m,
+                    data: data,
+                    borderColor: hexToRgba(s.color, 0.35 + 0.17 * i),
+                    backgroundColor: hexToRgba(s.color, 0.35 + 0.17 * i),
+                    borderWidth: 2,
+                    pointRadius: 2,
+                    tension: .25
+                };
+            });
+            chart.update();
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           TABLA HISTÓRICA (datos simulados)
+        ════════════════════════════════════════════════════════════════════ */
+        let historicos = [];
+
+        function generarHistoricos() {
+            historicos = [];
+            const now = new Date();
+            for (let i = 0; i < 20; i++) {
+                const sw = SOFTWARES[Math.floor(Math.random() * SOFTWARES.length)];
+                const cfg = sw.hist;
+                const fecha = new Date(now.getTime() - i * (3 + Math.random() * 22) * 3600e3);
+                const duracion = Math.round(cfg.min + Math.random() * (cfg.max - cfg.min));
+                const cpus = cfg.cpus[Math.floor(Math.random() * cfg.cpus.length)];
+                const ram = cfg.ram[Math.floor(Math.random() * cfg.ram.length)];
+                const gpu = Math.random() < cfg.gpu;
+                const estado = Math.random() < 0.85 ? 'Éxito' : 'Fallo';
+                historicos.push({ fecha, software: sw.nombre, duracion, cpus, ram, gpu, estado });
+            }
+        }
+
+        function fmtFecha(d) {
+            const pad = n => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        }
+
+        function renderTable() {
+            const tbody = document.getElementById('tableBody');
+            const { sortKey, dir, sw, q } = state.table;
+            let rows = historicos.slice();
+            if (sw !== 'todos') rows = rows.filter(x => x.software === sw);
+            if (q) rows = rows.filter(x =>
+                x.software.toLowerCase().includes(q) ||
+                x.estado.toLowerCase().includes(q) ||
+                fmtFecha(x.fecha).toLowerCase().includes(q) ||
+                x.cpus.toString().includes(q) || x.ram.toString().includes(q));
+            const get = r => sortKey === 'fecha' ? r.fecha.getTime() : sortKey === 'gpu' ? (r.gpu ? 1 : 0) : r[sortKey];
+            rows.sort((a, b) => {
+                const va = get(a), vb = get(b);
+                return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+            });
+            tbody.innerHTML = rows.map(x => {
+                const sw = SOFTWARES.find(s => s.nombre === x.software);
+                const color = sw ? sw.color : 'var(--pred-text)';
+                return `
+                <tr>
+                    <td>${fmtFecha(x.fecha)}</td>
+                    <td><b style="color:${color}">${x.software}</b></td>
+                    <td>${x.duracion}</td>
+                    <td>${x.cpus}</td>
+                    <td>${x.ram}</td>
+                    <td>${x.gpu ? 'Sí' : 'No'}</td>
+                    <td class="${x.estado === 'Éxito' ? 'tag-ok' : 'tag-fail'}">${x.estado}</td>
+                </tr>`;
+            }).join('');
+            document.getElementById('tableCount').textContent = rows.length + ' de ' + historicos.length + ' registros';
+            // Indicadores de orden en los encabezados
+            document.querySelectorAll('.hist-table thead th').forEach(th => {
+                const arrow = th.querySelector('.arrow');
+                if (th.dataset.key === sortKey) arrow.textContent = dir === 1 ? '▲' : '▼';
+                else arrow.textContent = '';
+            });
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           EJECUCIÓN DE LA SIMULACIÓN (asíncrona, con progreso)
+        ════════════════════════════════════════════════════════════════════ */
+        async function runSimulation() {
+            if (state.busy) return;
+            state.busy = true;
+            setBusyUi(true);
+
+            const nIter = parseInt(document.getElementById('iterations').value) || 10000;
+            const seed = (Math.random() * 2 ** 31) >>> 0;
+            const rng = mulberry32(seed);
+
+            const progressArea = document.getElementById('progressArea');
+            const progressBar = document.getElementById('progressBar');
+            const progressMsg = document.getElementById('progressMsg');
+            const progressPct = document.getElementById('progressPct');
+            progressArea.classList.add('visible');
+            progressBar.style.width = '0%';
+            progressPct.textContent = '0%';
+
+            let total = 0;
+            for (const s of SOFTWARES) {
+                const p = readParams(s.key);
+                state.results[s.key] = await simulateWithProgress(p, rng, nIter, frac => {
+                    progressBar.style.width = (frac * 100).toFixed(1) + '%';
+                    progressPct.textContent = (frac * 100).toFixed(0) + '%';
+                    progressMsg.textContent = `Simulando ${s.nombre}… (${nIter.toLocaleString('es')} iteraciones · 720 h)`;
+                });
+                total++;
+                progressMsg.textContent = `${s.nombre} completado (${total}/${SOFTWARES.length})`;
+            }
+
+            state.lastRun = new Date();
+            await new Promise(r => setTimeout(r, 350));
+            progressArea.classList.remove('visible');
+            setBusyUi(false);
+            state.busy = false;
+
+            updateAll();
+        }
+
+        function setBusyUi(busy) {
+            document.querySelectorAll('#dashboard input, #dashboard select, #dashboard button').forEach(el => { if (el.id !== 'btnSimulate') el.disabled = busy; });
+            document.getElementById('btnSimulate').disabled = busy;
+            const btn = document.getElementById('btnSimulate');
+            btn.innerHTML = busy
+                ? '<i class="fas fa-spinner fa-spin me-1"></i>Simulando…'
+                : '<i class="fas fa-play me-1"></i>Ejecutar Simulación';
+        }
+
+        function updateAll() {
+            SOFTWARES.forEach(s => { updateCard(s.key); updateChartHist(s.key); });
+            updateChartDemanda();
+            updateChartCompare();
+            updateChartSens(document.getElementById('sensSoftware').value);
+            updateAlertBanner();
+            updateChartTheme();
+        }
+
+        // Recolorea los gráficos tras cambiar de tema (oscuro/claro)
+        function updateChartTheme() {
+            Object.values(state.charts).forEach(chart => {
+                if (!chart) return;
+                const t = themeColors();
+                const opts = chart.options;
+                if (opts.plugins.legend && opts.plugins.legend.labels) opts.plugins.legend.labels.color = t.text;
+                if (opts.plugins.tooltip) opts.plugins.tooltip.backgroundColor = t.tooltipBg;
+                if (opts.scales) {
+                    Object.keys(opts.scales).forEach(k => {
+                        const sc = opts.scales[k];
+                        if (sc.ticks) sc.ticks.color = t.ticks;
+                        if (sc.grid) sc.grid.color = t.grid;
+                        if (sc.title) sc.title.color = t.ticks;
+                    });
+                }
+                chart.update();
+            });
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           EXPORTACIONES
+        ════════════════════════════════════════════════════════════════════ */
+        function exportCsv() {
+            const rows = [];
+            rows.push('=== RESUMEN DE SIMULACIÓN ===');
+            rows.push('Software,λ,Duración_media(h),α,Tasa_fuga,Margen,L_min,L_max,Nivel_servicio,L_auto,L_compra,Media,Mediana,P90,P95,P99,ρ(Erlangs),Estado_manual');
+            SOFTWARES.forEach(s => {
+                const res = state.results[s.key];
+                if (!res) return;
+                const p = readParams(s.key);
+                const manual = state.manual[s.key] === null ? '' : state.manual[s.key];
+                rows.push([s.nombre, p.lambda, p.duracion, p.alpha, p.margen, p.lmin, p.lmax,
+                    p.nivelServicio, res.L_auto, res.L_compra, res.media.toFixed(3), res.mediana.toFixed(3),
+                    res.p90, res.p95, res.p99, res.rho.toFixed(3), manual].join(','));
+            });
+            rows.push('');
+            rows.push('=== PROYECCIÓN DE DEMANDA (30 DÍAS) ===');
+            rows.push('Software,Día,Demanda_media,P10,P90');
+            SOFTWARES.forEach(s => {
+                const res = state.results[s.key];
+                if (!res) return;
+                res.daily.forEach((d, i) => rows.push([s.nombre, i + 1, d.media.toFixed(3), d.p10.toFixed(3), d.p90.toFixed(3)].join(',')));
+            });
+            rows.push('');
+            rows.push('=== HISTORIAL (EJEMPLO) ===');
+            rows.push('Fecha/Hora,Software,Duración_min,CPUs,RAM_GB,GPU,Estado');
+            historicos.forEach(h => rows.push([fmtFecha(h.fecha), h.software, h.duracion, h.cpus, h.ram, h.gpu ? 'Sí' : 'No', h.estado].join(',')));
+
+            const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'analisis_predictivo_resultados.csv';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        }
+
+        function exportPdf() {
+            if (typeof html2pdf === 'undefined') {
+                alert('No se pudo cargar html2pdf.js (¿sin conexión?). Vuelva a intentar con internet.');
+                return;
+            }
+            const el = document.getElementById('dashboard');
+            const bg = getComputedStyle(document.body).backgroundColor;
+            const opt = {
+                margin: [8, 8, 8, 8],
+                filename: 'analisis_predictivo_report.pdf',
+                image: { type: 'jpeg', quality: 0.95 },
+                html2canvas: { scale: 2, useCORS: true, backgroundColor: bg, logging: false, ignoreElements: el => el.classList && el.classList.contains('no-export') },
+                jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+                pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
+            };
+            html2pdf().set(opt).from(el).save();
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
+           EVENTOS Y ARRANQUE
+        ════════════════════════════════════════════════════════════════════ */
+        function bindEvents() {
+            // Simulación
+            document.getElementById('btnSimulate').addEventListener('click', runSimulation);
+            document.getElementById('serviceLevel').addEventListener('change', runSimulation);
+            document.getElementById('iterations').addEventListener('change', runSimulation);
+
+            // Restaurar valores por defecto
+            document.getElementById('btnDefaults').addEventListener('click', () => {
+                SOFTWARES.forEach(s => {
+                    const g = id => document.getElementById(id);
+                    g('p-' + s.key + '-lambda').value = s.def.lambda;
+                    g('p-' + s.key + '-duracion').value = s.def.duracion;
+                    g('p-' + s.key + '-alpha').value = s.def.alpha;
+                    g('p-' + s.key + '-margen').value = s.def.margen;
+                    g('p-' + s.key + '-lmin').value = s.def.lmin;
+                    g('p-' + s.key + '-lmax').value = s.def.lmax;
+                    g('p-' + s.key + '-lambda').dispatchEvent(new Event('input'));
+                    g('p-' + s.key + '-duracion').dispatchEvent(new Event('input'));
+                    g('p-' + s.key + '-alpha').dispatchEvent(new Event('input'));
+                    g('p-' + s.key + '-margen').dispatchEvent(new Event('input'));
+                    document.getElementById('m-' + s.key).value = '';
+                    state.manual[s.key] = null;
+                });
+                runSimulation();
+            });
+
+            // Selectores de gráfico
+            document.getElementById('histSoftware').addEventListener('change', e => updateChartHist(e.target.value));
+            document.getElementById('sensSoftware').addEventListener('change', e => updateChartSens(e.target.value));
+
+            // Exportaciones
+            document.getElementById('btnCsv').addEventListener('click', exportCsv);
+            document.getElementById('btnPdf').addEventListener('click', exportPdf);
+
+            // Tabla: orden y filtros
+            document.querySelectorAll('.hist-table thead th').forEach(th => {
+                th.addEventListener('click', () => {
+                    const key = th.dataset.key;
+                    if (state.table.sortKey === key) state.table.dir *= -1;
+                    else { state.table.sortKey = key; state.table.dir = 1; }
+                    renderTable();
+                });
+            });
+            document.getElementById('filterSoftware').addEventListener('change', e => {
+                state.table.sw = e.target.value;
+                renderTable();
+            });
+            document.getElementById('filterText').addEventListener('input', e => {
+                state.table.q = e.target.value.trim().toLowerCase();
+                renderTable();
+            });
+
+            // Recalcular alertas y sensibilidad al cambiar parámetros
+            SOFTWARES.forEach(s => {
+                ['lambda', 'duracion', 'alpha', 'margen', 'lmin', 'lmax'].forEach(param => {
+                    document.getElementById('p-' + s.key + '-' + param).addEventListener('change', () => {
+                        updateChartCompare();
+                        updateChartSens(document.getElementById('sensSoftware').value);
+                        updateAlertBanner();
+                    });
+                });
+            });
+        }
+
+        function init() {
+            if (typeof Chart === 'undefined') {
+                document.getElementById('dashboard').innerHTML =
+                    '<div class="panel text-center py-5"><i class="fas fa-exclamation-triangle text-warning fa-2x mb-3 d-block"></i><p class="mb-0">No se pudo cargar Chart.js (¿sin conexión?). Conéctese a internet y recargue la página.</p></div>';
+                return;
+            }
+
+            // Construcción de la interfaz
+            populateSelects();
+            buildCards();
+            buildParams();
+            buildManual();
+            buildChartDemanda();
+            buildChartHist();
+            buildChartCompare();
+            buildChartSens();
+            generarHistoricos();
+            renderTable();
+            bindEvents();
+
+            // Recologar gráficos cuando darkmode.js cambie el tema
+            if (typeof MutationObserver !== 'undefined') {
+                new MutationObserver(() => updateChartTheme())
+                    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+            }
+
+            // Simulación inicial con los valores por defecto
+            runSimulation();
+        }
+
+        document.addEventListener('DOMContentLoaded', init);
+    })();
+    </script>
+    <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/session.js') }}"></script>
+</body>
+</html>

@@ -10,6 +10,15 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
     <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
+    <style>
+        .table-importante {
+            background: rgba(220, 38, 38, 0.05) !important;
+            border-left: 4px solid #dc2626;
+        }
+        [data-theme="dark"] .table-importante {
+            background: rgba(248, 113, 113, 0.08) !important;
+        }
+    </style>
 </head>
 
 <body>
@@ -130,13 +139,20 @@
                     </thead>
                     <tbody>
                         {% for noticia in noticias %}
-                        <tr class="table-row-hover">
+                        <tr class="table-row-hover {% if noticia.es_importante %}table-importante{% endif %}">
                             <td class="ps-4">
                                 <div class="d-flex align-items-center">
                                     <div class="bg-primary bg-opacity-10 p-2 rounded-3 me-3">
                                         <i class="fas fa-bullhorn text-primary"></i>
                                     </div>
-                                    <span class="fw-bold text-dark">{{ noticia.titulo }}</span>
+                                    <div>
+                                        <span class="fw-bold text-dark">{{ noticia.titulo }}</span>
+                                        {% if noticia.es_importante %}
+                                        <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25 rounded-pill ms-2">
+                                            <i class="fas fa-exclamation-triangle me-1"></i>IMPORTANTE
+                                        </span>
+                                        {% endif %}
+                                    </div>
                                 </div>
                             </td>
                             <td>
@@ -203,6 +219,20 @@
                             <label class="form-label small fw-bold">Fecha del Evento (Opcional)</label>
                             <input type="date" name="fecha_evento" class="form-control form-control-premium">
                             <div class="form-text x-small">Se notificará a todos 7 días antes de esta fecha.</div>
+                        </div>
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" value="on" name="es_importante" id="es_importante">
+                            <label class="form-check-label small" for="es_importante">
+                                <i class="fas fa-exclamation-triangle text-danger me-1"></i>
+                                <b>Noticia importante</b> — aparece destacada y se notifica de inmediato, sin esperar los 7 días.
+                            </label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" value="on" name="enviar_correo" id="enviar_correo">
+                            <label class="form-check-label small" for="enviar_correo">
+                                <i class="fas fa-envelope text-primary me-1"></i>
+                                Enviar por <b>correo</b> la información de la noticia a todos los usuarios.
+                            </label>
                         </div>
                     </div>
                     <div class="modal-footer border-0">

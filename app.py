@@ -199,14 +199,16 @@ class Noticia(db.Model):
     descripcion = db.Column(db.Text, nullable=False)
     fecha_creacion = db.Column(db.DateTime, default=datetime.now)
     fecha_evento = db.Column(db.Date)
+    es_importante = db.Column(db.Boolean, default=False)
     autor_id = db.Column(db.Integer, db.ForeignKey('usuarios.id_usuario'))
     
     autor = db.relationship('Usuario')
 
-    def __init__(self, titulo, descripcion, fecha_evento, autor_id):
+    def __init__(self, titulo, descripcion, fecha_evento, autor_id, es_importante=False):
         self.titulo = titulo
         self.descripcion = descripcion
         self.fecha_evento = fecha_evento
+        self.es_importante = es_importante
         self.autor_id = autor_id
 
 class Configuracion(db.Model):
@@ -1997,7 +1999,7 @@ def noticias():
     if 'user_id' not in session:
         return redirect(url_for('login'))
     
-    todas_noticias = Noticia.query.order_by(Noticia.fecha_creacion.desc()).all()
+    todas_noticias = Noticia.query.order_by(Noticia.es_importante.desc(), Noticia.fecha_creacion.desc()).all()
     user = db.session.get(Usuario, session['user_id'])
     is_admin = user.es_administrador if user else False
     
@@ -2019,27 +2021,57 @@ def crear_noticia():
     titulo = request.form.get('titulo')
     descripcion = request.form.get('descripcion')
     fecha_evento_str = request.form.get('fecha_evento')
+    es_importante = request.form.get('es_importante') in ('on', 'true', '1', True)
+    enviar_correo = request.form.get('enviar_correo') in ('on', 'true', '1', True)
     
     fecha_evento = None
     if fecha_evento_str:
         fecha_evento = datetime.strptime(fecha_evento_str, '%Y-%m-%d').date()
 
-    nueva_noticia = Noticia(titulo=titulo, descripcion=descripcion, fecha_evento=fecha_evento, autor_id=session['user_id'])
+    nueva_noticia = Noticia(titulo=titulo, descripcion=descripcion, fecha_evento=fecha_evento,
+                            autor_id=session['user_id'], es_importante=es_importante)
     db.session.add(nueva_noticia)
     db.session.commit()
 
-    if fecha_evento:
-        dias_para_evento = (fecha_evento - datetime.now().date()).days
-        if dias_para_evento <= 7:
-            usuarios = Usuario.query.all()
-            for u in usuarios:
-                notif = Notificacion(
-                    id_usuario_destino=u.id_usuario,
-                    mensaje=f'RECORDATORIO: {titulo} - {descripcion[:50]}...',
-                    tipo='NOTICIA'
-                )
-                db.session.add(notif)
-            db.session.commit()
+    # Notificar a todos: de inmediato si es IMPORTANTE, o 7 días antes del evento.
+    dias_para_evento = (fecha_evento - datetime.now().date()).days if fecha_evento else None
+    notificar_ahora = es_importante or (dias_para_evento is not None and dias_para_evento <= 7)
+
+    if notificar_ahora:
+        usuarios = Usuario.query.all()
+        for u in usuarios:
+            notif = Notificacion(
+                id_usuario_destino=u.id_usuario,
+                mensaje=f"{'IMPORTANTE: ' if es_importante else 'RECORDATORIO: '}{titulo} - {descripcion[:50]}...",
+                tipo='NOTICIA'
+            )
+            db.session.add(notif)
+        db.session.commit()
+
+    # Enviar correo con la información de la noticia a todos los usuarios (opcional)
+    if enviar_correo:
+        correos = [u.correo_electronico for u in Usuario.query.all() if u.correo_electronico]
+        fev = f"<br><strong>Fecha del evento:</strong> {fecha_evento.strftime('%d/%m/%Y')}" if fecha_evento else ""
+        nombre_producto = get_configuracion().nombre_producto
+        cuerpo = f"""
+            <html><body style="font-family:Arial,sans-serif;padding:20px;background:#f4f6fb">
+                <div style="max-width:600px;margin:auto;background:#fff;border-radius:12px;padding:24px;border-top:4px solid #4f46e5">
+                    <h2 style="color:#1a3668;margin-top:0;">{'🔴 IMPORTANTE · ' if es_importante else ''}{titulo}</h2>
+                    <p style="color:#334155;line-height:1.6;">{descripcion}</p>
+                    {fev}
+                    <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;">
+                    <p style="color:#94a3b8;font-size:11px;">{nombre_producto} — Facultad Politécnica - UNA</p>
+                </div>
+            </body></html>
+        """
+        enviados, fallidos = 0, 0
+        for correo in correos:
+            ok = enviar_correo(correo, f"{'[IMPORTANTE] ' if es_importante else ''}{titulo}", cuerpo)
+            if ok:
+                enviados += 1
+            else:
+                fallidos += 1
+        flash(f'Correo enviado a {enviados} usuarios' + (f' ({fallidos} fallaron)' if fallidos else '') + '.', 'success')
 
     flash('Noticia creada correctamente.', 'success')
     return redirect(url_for('noticias'))
@@ -2327,6 +2359,11 @@ if __name__ == '__main__':
         try:
             # Crea la tabla de configuración del sistema si aún no existe
             db.create_all()
+            # Migración: agrega la columna es_importante a noticias (idempotente)
+            db.session.execute(db.text(
+                "ALTER TABLE noticias ADD COLUMN IF NOT EXISTS es_importante BOOLEAN DEFAULT false"
+            ))
+            db.session.commit()
         except Exception:
             pass
     socketio.run(app, debug=True, port=5000, allow_unsafe_werkzeug=True)

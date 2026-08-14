@@ -86,8 +86,12 @@ CREATE TABLE IF NOT EXISTS noticias (
     descripcion TEXT NOT NULL,
     fecha_creacion TIMESTAMP WITHOUT TIME ZONE,
     fecha_evento DATE,
+    es_importante BOOLEAN DEFAULT false,
     autor_id INTEGER
 );
+
+-- Migración: agrega la columna en bases de datos ya creadas (idempotente)
+ALTER TABLE noticias ADD COLUMN IF NOT EXISTS es_importante BOOLEAN DEFAULT false;
 
 -- --- Tabla: configuracion_sistema (una sola fila con la config global) ---
 CREATE TABLE IF NOT EXISTS configuracion_sistema (

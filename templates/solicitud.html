@@ -163,6 +163,45 @@
             color: #94a3b8;
             margin-top: 0.25rem;
         }
+        /* ── Autocompletado Facultad / Carrera ── */
+        .autocomplete-wrap { position: relative; }
+        .ac-menu {
+            position: absolute;
+            top: calc(100% + 4px);
+            left: 0;
+            right: 0;
+            background: var(--card-bg, #fff);
+            border: 1px solid var(--glass-border, #dee2e6);
+            border-radius: 0.6rem;
+            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15);
+            max-height: 220px;
+            overflow-y: auto;
+            z-index: 1055;
+            display: none;
+        }
+        .ac-item {
+            display: block;
+            width: 100%;
+            padding: 0.5rem 0.9rem;
+            border: none;
+            background: transparent;
+            text-align: left;
+            font-size: 0.9rem;
+            color: var(--text-main, inherit);
+            cursor: pointer;
+        }
+        .ac-item i { margin-right: 0.45rem; }
+        .ac-item:hover { background: rgba(79, 70, 229, 0.08); }
+        .ac-item-add {
+            color: var(--primary-color, #4f46e5);
+            font-weight: 600;
+            border-bottom: 1px solid var(--glass-border, transparent);
+        }
+        .ac-empty {
+            padding: 0.5rem 0.9rem;
+            color: #94a3b8;
+            font-size: 0.82rem;
+        }
         @media (max-width: 576px) {
             .form-header {
                 padding: 1.25rem;
@@ -343,15 +382,25 @@
                         <label for="facultad" class="form-label fw-bold">
                             Facultad <span class="required-asterisk">*</span>
                         </label>
-                        <input type="text" id="facultad" name="facultad" class="form-control form-control-premium"
-                            value="Facultad Politécnica" placeholder="Facultad Politécnica, UNA" required>
+                        <div class="autocomplete-wrap">
+                            <input type="text" id="facultad" name="facultad" class="form-control form-control-premium"
+                                value="Facultad Politécnica" placeholder="Facultad Politécnica, UNA" required
+                                autocomplete="off">
+                            <div class="ac-menu" id="facultadMenu"></div>
+                        </div>
+                        <div class="form-text-hint">Escriba para buscar entre las existentes o agregue una nueva</div>
                     </div>
                     <div class="col-md-6">
                         <label for="carrera" class="form-label fw-bold">
                             Carrera <span class="required-asterisk">*</span>
                         </label>
-                        <input type="text" id="carrera" name="carrera" class="form-control form-control-premium"
-                            placeholder="Ej: Ingeniería en Informática" required>
+                        <div class="autocomplete-wrap">
+                            <input type="text" id="carrera" name="carrera" class="form-control form-control-premium"
+                                placeholder="Ej: Ingeniería en Informática" required
+                                autocomplete="off">
+                            <div class="ac-menu" id="carreraMenu"></div>
+                        </div>
+                        <div class="form-text-hint">Escriba para buscar entre las existentes o agregue una nueva</div>
                     </div>
                 </div>
 
@@ -413,6 +462,21 @@
                     </div>
                 </div>
 
+                <!-- Contabilización Slurm Accounting -->
+                <div class="alert alert-info glass-card border-0 d-flex gap-3 align-items-start py-3 px-3 mb-4" role="alert">
+                    <i class="fas fa-sitemap mt-1 fs-5"></i>
+                    <div class="small">
+                        <strong>Contabilización de recursos (Slurm Accounting):</strong>
+                        al aprobarse esta solicitud se creará un <em>Account</em> de Slurm asociado a este proyecto
+                        (<code>proyecto_&lt;nombre&gt;</code>) y se asignará la <em>Association</em> del responsable con su equipo.
+                        El uso se contabiliza por TRES (CPU, memoria, GPU) y se regula mediante:
+                        <ul class="mb-0 mt-1">
+                            <li><strong>QOS</strong> — límite simultáneo de recursos (<code>GrpTRES=cpu=…,gres/gpu=…</code>); los trabajos en exceso quedan en cola, no se rechazan.</li>
+                            <li><strong>FairShare</strong> — prioridad según la participación asignada y el consumo histórico, sobre el pool común (sin nodos dedicados).</li>
+                        </ul>
+                    </div>
+                </div>
+
                 <div class="row g-4 mb-3">
                     <div class="col-md-12">
                         <label for="observaciones" class="form-label fw-bold">Observaciones</label>
@@ -439,6 +503,78 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
+    <script>
+        // ── Autocompletado de Facultad / Carrera ──────────────────────
+        // Lista las existentes al escribir; si no hay coincidencia exacta,
+        // ofrece "Agregar" el nuevo valor (queda en la lista local y se
+        // persiste al enviar la solicitud).
+        function setupAutocomplete(inputId, menuId, initialItems) {
+            const input = document.getElementById(inputId);
+            const menu = document.getElementById(menuId);
+            if (!input || !menu) return;
+
+            let items = (initialItems || []).slice();
+
+            function escapeHtml(s) {
+                return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+            }
+
+            function closeMenu() { menu.style.display = 'none'; }
+
+            function setValue(v) {
+                input.value = v;
+                if (!items.some(i => i.toLowerCase() === v.toLowerCase())) items.push(v);
+                closeMenu();
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+
+            function renderMenu() {
+                const raw = input.value.trim();
+                const q = raw.toLowerCase();
+                menu.innerHTML = '';
+
+                const matches = items.filter(v => v.toLowerCase().includes(q));
+                const exact = items.some(v => v.toLowerCase() === q);
+
+                if (raw && !exact) {
+                    const add = document.createElement('button');
+                    add.type = 'button';
+                    add.className = 'ac-item ac-item-add';
+                    add.innerHTML = '<i class="fas fa-plus"></i>Agregar "' + escapeHtml(raw) + '"';
+                    add.addEventListener('mousedown', e => { e.preventDefault(); setValue(raw); });
+                    menu.appendChild(add);
+
+                    if (!matches.length) {
+                        const emp = document.createElement('div');
+                        emp.className = 'ac-empty';
+                        emp.textContent = 'Sin coincidencias: se agregará como nueva';
+                        menu.appendChild(emp);
+                    }
+                }
+
+                matches.forEach(v => {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'ac-item';
+                    b.textContent = v;
+                    b.addEventListener('mousedown', e => { e.preventDefault(); setValue(v); });
+                    menu.appendChild(b);
+                });
+
+                menu.style.display = menu.children.length ? 'block' : 'none';
+            }
+
+            input.addEventListener('focus', renderMenu);
+            input.addEventListener('input', renderMenu);
+            input.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+            document.addEventListener('click', e => {
+                if (e.target !== input && !menu.contains(e.target)) closeMenu();
+            });
+        }
+
+        setupAutocomplete('facultad', 'facultadMenu', {{ facultades|tojson }});
+        setupAutocomplete('carrera', 'carreraMenu', {{ carreras|tojson }});
+    </script>
 
 </body>
 

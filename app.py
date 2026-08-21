@@ -605,11 +605,19 @@ def nueva_solicitud():
     user = db.session.get(Usuario, session['user_id'])
     user_id = session.get('user_id')
     unread_count, unread_notifs = get_unread_notifications(user_id)
+
+    # Listados existentes para autocompletar Facultad / Carrera (distintos de solicitudes previas)
+    facultades = sorted({r[0] for r in db.session.query(Solicitud.facultad).distinct().all() if r[0]},
+                        key=lambda x: x.lower())
+    carreras = sorted({r[0] for r in db.session.query(Solicitud.carrera).distinct().all() if r[0]},
+                      key=lambda x: x.lower())
+
     return render_template('solicitud.html', 
                          now=datetime.now(), 
                          user_email=user.correo_electronico,
                          is_admin=session.get('is_admin', False),
-                         unread_count=unread_count, unread_notifs=unread_notifs)
+                         unread_count=unread_count, unread_notifs=unread_notifs,
+                         facultades=facultades, carreras=carreras)
 
 @app.route('/solicitud/<int:id>/aceptar', methods=['POST'])
 def aceptar_solicitud(id):
@@ -2022,7 +2030,7 @@ def crear_noticia():
     descripcion = request.form.get('descripcion')
     fecha_evento_str = request.form.get('fecha_evento')
     es_importante = request.form.get('es_importante') in ('on', 'true', '1', True)
-    enviar_correo = request.form.get('enviar_correo') in ('on', 'true', '1', True)
+    enviar_correo_activo = request.form.get('enviar_correo') in ('on', 'true', '1', True)
     
     fecha_evento = None
     if fecha_evento_str:
@@ -2049,7 +2057,7 @@ def crear_noticia():
         db.session.commit()
 
     # Enviar correo con la información de la noticia a todos los usuarios (opcional)
-    if enviar_correo:
+    if enviar_correo_activo:
         correos = [u.correo_electronico for u in Usuario.query.all() if u.correo_electronico]
         fev = f"<br><strong>Fecha del evento:</strong> {fecha_evento.strftime('%d/%m/%Y')}" if fecha_evento else ""
         nombre_producto = get_configuracion().nombre_producto
@@ -2138,6 +2146,10 @@ def submit_job():
     walltime  = str(data['walltime']).strip()
     script_content = data.get('script_content', '').strip()
 
+    # Slurm Accounting: Account (proyecto) y QOS opcionales
+    account = str(data.get('account', '') or '').strip()
+    qos = str(data.get('qos', '') or '').strip()
+
     # Validar valores numéricos
     try:
         ni = int(nodes); nti = int(ntasks); mi = int(memory)
@@ -2157,11 +2169,24 @@ def submit_job():
     if not re.match(r'^[a-zA-Z0-9_\-.\s]+$', job_name):
         return jsonify({'error': 'Nombre del job contiene caracteres no válidos'}), 400
 
+    # Validar Account y QOS (opcionales, mismo formato que la partición)
+    if account and not re.match(r'^[a-zA-Z0-9_\-]+$', account):
+        return jsonify({'error': 'Account contiene caracteres no válidos'}), 400
+    if qos and not re.match(r'^[a-zA-Z0-9_\-]+$', qos):
+        return jsonify({'error': 'QOS contiene caracteres no válidos'}), 400
+
     # ── Generar script SBATCH de forma segura ──
     sbatch_lines = [
         '#!/bin/bash',
         f'#SBATCH --job-name={shlex.quote(job_name)}',
         f'#SBATCH --partition={shlex.quote(partition)}',
+    ]
+    # Contabilización: el job queda asociado al Account (proyecto) y a su QOS
+    if account:
+        sbatch_lines.append(f'#SBATCH --account={shlex.quote(account)}')
+    if qos:
+        sbatch_lines.append(f'#SBATCH --qos={shlex.quote(qos)}')
+    sbatch_lines += [
         f'#SBATCH --nodes={ni}',
         f'#SBATCH --ntasks-per-node={nti}',
         f'#SBATCH --mem={mi}M',

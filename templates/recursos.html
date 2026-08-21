@@ -166,13 +166,75 @@
             </div>
         </div>
 
+        {% set nodos_normal = [] %}
+        {% set nodos_gpu = [] %}
+        {% for n in recursos.nodos %}
+            {% if 'gpu' in n.nombre|lower %}
+                {% set _ = nodos_gpu.append(n) %}
+            {% else %}
+                {% set _ = nodos_normal.append(n) %}
+            {% endif %}
+        {% endfor %}
+
+        <h4 class="fw-bold mb-1">Particiones del Clúster</h4>
+        <p class="text-muted small mb-3">Las particiones separan <strong>tipos de recursos</strong> (no proyectos): los Accounts acceden a este pool común según sus límites QOS (<code>GrpTRES</code>) y su prioridad FairShare.</p>
+        <div class="row g-4 mb-5">
+            <div class="col-md-6">
+                <div class="glass-card h-100" style="border-left: 4px solid #0d6efd;">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <div class="d-flex align-items-center gap-2">
+                            <i class="fas fa-microchip text-primary fs-5"></i>
+                            <div>
+                                <span class="fw-bold d-block">partición: normal</span>
+                                <span class="text-muted text-xs">CPU + memoria — cómputo general</span>
+                            </div>
+                        </div>
+                        <span class="badge bg-primary bg-opacity-10 text-primary">{{ nodos_normal|length }} nodos</span>
+                    </div>
+                    <div class="mb-2">
+                        {% for n in nodos_normal %}
+                        <span class="badge bg-secondary bg-opacity-10 text-secondary me-1 mb-1">{{ n.nombre }}</span>
+                        {% endfor %}
+                    </div>
+                    <p class="text-muted small mb-0"><i class="fas fa-university me-1"></i>Acceso: todos los Accounts con QOS habilitado (ARASY · WEBSEC · DOCENCIA).</p>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="glass-card h-100" style="border-left: 4px solid #f59e0b;">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <div class="d-flex align-items-center gap-2">
+                            <i class="fas fa-vr-cardboard text-warning fs-5"></i>
+                            <div>
+                                <span class="fw-bold d-block">partición: gpu</span>
+                                <span class="text-muted text-xs">CPU + GPU — cómputo acelerado (TRES: gres/gpu)</span>
+                            </div>
+                        </div>
+                        <span class="badge bg-warning bg-opacity-10 text-warning">{{ nodos_gpu|length }} nodo(s)</span>
+                    </div>
+                    <div class="mb-2">
+                        {% for n in nodos_gpu %}
+                        <span class="badge bg-secondary bg-opacity-10 text-secondary me-1 mb-1">{{ n.nombre }}</span>
+                        {% endfor %}
+                    </div>
+                    <p class="text-muted small mb-0"><i class="fas fa-gauge-high me-1"></i>Acceso: limitado por <code>GrpTRES=gres/gpu=N</code> del QOS de cada Account.</p>
+                </div>
+            </div>
+        </div>
+
         <h4 class="fw-bold mb-4">Nodos de Computación</h4>
         <div class="row g-4">
             {% for n in recursos.nodos %}
             <div class="col-md-6 col-lg-3">
                 <div class="glass-card node-card">
                     <div class="d-flex justify-content-between align-items-center mb-3">
-                        <h5 class="fw-bold mb-0">{{ n.nombre }}</h5>
+                        <div>
+                            <h5 class="fw-bold mb-0">{{ n.nombre }}</h5>
+                            {% if 'gpu' in n.nombre %}
+                            <span class="badge bg-warning bg-opacity-10 text-warning py-0 px-2 rounded-pill text-xs">partición: gpu</span>
+                            {% else %}
+                            <span class="badge bg-primary bg-opacity-10 text-primary py-0 px-2 rounded-pill text-xs">partición: normal</span>
+                            {% endif %}
+                        </div>
                         <span class="badge bg-success-subtle text-success py-1 px-2 rounded-pill small">{{ n.estado }}</span>
                     </div>
                     <div class="mb-3">

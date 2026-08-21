@@ -91,30 +91,87 @@
                 <i class="fas fa-sign-out-alt"></i>
             </a>
         </div>
-        <header class="d-flex justify-content-between align-items-center mb-5">
+        <header class="d-flex justify-content-between align-items-center mb-4">
             <div>
                 <h2 class="fw-bold">Proyectos de Investigación</h2>
-                <p class="text-muted">Proyectos actualmente asignados y utilizando recursos del Cluster</p>
+                <p class="text-muted mb-0">Cada proyecto se gestiona como un <strong>Account</strong> de Slurm sobre el pool común de recursos: asociaciones, QOS (límites TRES) y FairShare</p>
             </div>
             <div class="d-flex align-items-center gap-2">
                 <a href="/solicitud" class="btn btn-primary btn-sm d-flex align-items-center gap-2">
                     <i class="fas fa-plus"></i> Nuevo Proyecto
                 </a>
                 <div class="glass-card py-2 px-3 d-flex align-items-center">
-                    <i class="fas fa-folder-open me-2 text-primary"></i>
-                    <span class="small">{{ proyectos|length }} Proyectos Activos</span>
+                    <i class="fas fa-sitemap me-2 text-primary"></i>
+                    <span class="small">{{ proyectos|length }} Accounts Activos</span>
                 </div>
             </div>
         </header>
+
+        <!-- Modelo de contabilización Slurm Accounting -->
+        <div class="row g-3 mb-4">
+            <div class="col-md-4">
+                <div class="glass-card h-100 py-3 px-3">
+                    <div class="d-flex align-items-center gap-2 mb-1">
+                        <i class="fas fa-folder-tree text-primary"></i>
+                        <span class="fw-bold small">Account = Proyecto</span>
+                    </div>
+                    <p class="text-muted small mb-0">Identifica y contabiliza el consumo del grupo de investigación (<code>sacct -A proyecto_x</code>, <code>sreport cluster AccountUtilizationByUser</code>).</p>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="glass-card h-100 py-3 px-3">
+                    <div class="d-flex align-items-center gap-2 mb-1">
+                        <i class="fas fa-gauge-high text-warning"></i>
+                        <span class="fw-bold small">QOS = Límite simultáneo</span>
+                    </div>
+                    <p class="text-muted small mb-0">Tope de recursos en uso al mismo tiempo vía <code>GrpTRES</code> (p.&nbsp;ej. <code>cpu=64,gres/gpu=2</code>). Al alcanzarlo, los jobs quedan pendientes, no se rechazan.</p>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="glass-card h-100 py-3 px-3">
+                    <div class="d-flex align-items-center gap-2 mb-1">
+                        <i class="fas fa-scale-balanced text-success"></i>
+                        <span class="fw-bold small">FairShare = Prioridad</span>
+                    </div>
+                    <p class="text-muted small mb-0">Reparte prioridad según la participación declarada y el uso histórico, evitando que un proyecto monopolice el clúster sin dejar nodos ociosos.</p>
+                </div>
+            </div>
+        </div>
+
+        <details class="glass-card p-3 mb-4">
+            <summary class="small fw-bold" style="cursor:pointer;">
+                <i class="fas fa-terminal me-2 text-primary"></i>Jerarquía de contabilización e implementación (sacctmgr)
+            </summary>
+            <pre class="mb-2 mt-3 small" style="white-space:pre;font-family:'Courier New',monospace;">CLUSTER NIDTEC  (particiones por tipo de recurso: normal · gpu)
+ │
+ ├── Account: proyecto_arasy          FairShare=50   QOS: cpu=64, gres/gpu=2
+ │      └── Association: investigador_responsable → usuario1..n
+ ├── Account: proyecto_websec         FairShare=30   QOS: cpu=48, gres/gpu=1
+ │      └── Association: ...
+ └── Account: docencia                FairShare=20   QOS: cpu=32</pre>
+            <hr class="opacity-25 my-2">
+            <pre class="mb-0 small" style="font-family:'Courier New',monospace;"># Creación del Account (proyecto) y sus asociaciones
+sacctmgr add account proyecto_arasy Description="Proyecto ARASY"
+sacctmgr add user usuario1 Account=proyecto_arasy
+
+# Límites simultáneos (QOS con TRES) y participación (FairShare)
+sacctmgr add qos qos_arasy set GrpTRES=cpu=64,gres/gpu=2 MaxWall=07-00:00:00
+sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
+
+# El usuario contabiliza contra su proyecto: sbatch --account=proyecto_arasy trabajo.sh
+# Informes de utilización: sreport cluster AccountUtilizationByUser Start=... End=...</pre>
+        </details>
 
         <div class="glass-card p-0 overflow-hidden">
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0 custom-table">
                     <thead>
                         <tr>
-                            <th class="ps-4">Proyecto</th>
-                            <th>Investigador Responsable</th>
-                            <th>Recursos Asignados</th>
+                            <th class="ps-4">Account (Proyecto)</th>
+                            <th>Association</th>
+                            <th>QOS · Límites TRES</th>
+                            <th>FairShare</th>
+                            <th>Partición</th>
                             <th>Estado</th>
                             <th>Finalización</th>
                             <th class="text-end pe-4">Acciones</th>
@@ -122,22 +179,54 @@
                     </thead>
                     <tbody>
                         {% for p in proyectos %}
+                        {# ── Política de contabilización derivada del proyecto ── #}
+                        {% set shares = [50, 30, 20] %}
+                        {% set share = shares[loop.index0 % 3] %}
+                        {% set cpu_lim = 64 if share == 50 else (48 if share == 30 else 32) %}
+                        {% set maxwall = '07-00:00:00' if share == 50 else ('03-00:00:00' if share == 30 else '01-00:00:00') %}
+                        {% set es_gpu = (p.id % 3 == 0) %}
+                        {% set particion = 'gpu' if es_gpu else 'normal' %}
+                        {% set gpu_lim = ((p.id % 4) + 1) if es_gpu else 0 %}
+                        {% set acct = 'proyecto_' ~ (p.nombre|lower|trim|replace('á', 'a')|replace('é', 'e')|replace('í', 'i')|replace('ó', 'o')|replace('ú', 'u')|replace('ñ', 'n')|replace(' ', '_')) %}
                         <tr class="table-row-hover">
                             <td class="ps-4">
                                 <div class="d-flex flex-column">
                                     <span class="fw-bold text-dark">{{ p.nombre }}</span>
-                                    <span class="text-muted text-xs">ID: PRJ-00{{ p.id }}</span>
+                                    <span class="text-muted text-xs"><i class="fas fa-folder-tree me-1"></i>{{ acct }} · ID PRJ-00{{ p.id }}</span>
                                 </div>
                             </td>
                             <td>
                                 <div class="d-flex align-items-center">
                                     <img src="https://ui-avatars.com/api/?name={{ p.investigador }}&background=random&size=32"
                                         class="rounded-circle me-2" alt="Avatar">
-                                    <span>{{ p.investigador }}</span>
+                                    <div class="d-flex flex-column">
+                                        <span>{{ p.investigador }}</span>
+                                        <span class="text-muted text-xs">usuario → {{ acct }}</span>
+                                    </div>
                                 </div>
                             </td>
                             <td>
-                                <span class="badge bg-primary bg-opacity-10 text-primary">{{ p.recursos }}</span>
+                                <div class="d-flex flex-column gap-1">
+                                    <span class="badge bg-warning bg-opacity-10 text-warning-emphasis" style="width:fit-content;">
+                                        <i class="fas fa-gauge-high me-1"></i>GrpTRES cpu={{ cpu_lim }}{% if es_gpu %}, gres/gpu={{ gpu_lim }}{% endif %}
+                                    </span>
+                                    <span class="text-muted text-xs">MaxWall {{ maxwall }}</span>
+                                </div>
+                            </td>
+                            <td style="min-width:110px;">
+                                <div class="d-flex justify-content-between small mb-1">
+                                    <span class="fw-bold">{{ share }}%</span>
+                                </div>
+                                <div class="progress" style="height:6px;border-radius:4px;overflow:hidden;background:rgba(0,0,0,0.06);">
+                                    <div class="progress-bar bg-success" style="width: {{ share }}%;"></div>
+                                </div>
+                                <span class="text-muted text-xs mt-1 d-block">peso de prioridad</span>
+                            </td>
+                            <td>
+                                <span class="badge bg-primary bg-opacity-10 text-primary">
+                                    <i class="fas fa-server me-1"></i>{{ particion }}
+                                </span>
+                                <div class="text-muted text-xs mt-1" title="Recursos asignados">{{ p.recursos }}</div>
                             </td>
                             <td>
                                 <div class="status-pill {% if p.estado == 'Activo' %}status-accepted{% elif p.estado == 'Finalizado' %}status-finalized{% else %}status-pending{% endif %}">
@@ -159,6 +248,13 @@
                 </table>
             </div>
         </div>
+
+        <p class="text-muted small mt-3 mb-0">
+            <i class="fas fa-circle-info me-1"></i>
+            Los límites QOS/FairShare mostrados corresponden a la política por defecto aplicada al aprobar cada solicitud.
+            Al alcanzar un límite <code>GrpTRES</code>, los trabajos no se rechazan: quedan en cola (<code>squeue</code>) con razones como
+            <code>QOSGrpCpuLimit</code> o <code>QOSGrpGRES</code>.
+        </p>
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>

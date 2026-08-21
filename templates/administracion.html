@@ -352,14 +352,29 @@
                         <input class="oc-input" id="jobName" placeholder="ej: mi_simulacion" value="mi_trabajo">
                     </div>
 
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="oc-label" for="partition">Partición <i class="fas fa-circle-info ms-1" title="Separa tipos de recursos (CPU general / GPU). No reserva nodos por proyecto."></i></label>
+                            <select class="oc-select" id="partition">
+                                <option value="normal">normal</option>
+                                <option value="gpu">gpu</option>
+                                <option value="highmem">highmem</option>
+                                <option value="debug">debug</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="oc-label" for="account">Account (proyecto) <i class="fas fa-circle-info ms-1" title="Account de Slurm que contabiliza/consume el job. Equivale a sbatch --account=..."></i></label>
+                            <input class="oc-input" id="account" placeholder="ej: proyecto_arasy">
+                        </div>
+                    </div>
+
                     <div class="form-group">
-                        <label class="oc-label" for="partition">Partición</label>
-                        <select class="oc-select" id="partition">
-                            <option value="normal">normal</option>
-                            <option value="gpu">gpu</option>
-                            <option value="highmem">highmem</option>
-                            <option value="debug">debug</option>
-                        </select>
+                        <label class="oc-label" for="qos">QOS <i class="fas fa-circle-info ms-1" title="Aplica límites del proyecto (GrpTRES cpu/gpu, MaxWall). Vacío = QOS por defecto de la cuenta."></i></label>
+                        <input class="oc-input" id="qos" list="qosList" placeholder="ej: qos_arasy (opcional)">
+                        <datalist id="qosList">
+                            <option value="normal"></option>
+                            <option value="docencia"></option>
+                        </datalist>
                     </div>
 
                     <div class="form-row">
@@ -553,6 +568,8 @@
             return {
                 job_name: document.getElementById('jobName').value.trim(),
                 partition: document.getElementById('partition').value,
+                account: document.getElementById('account').value.trim(),
+                qos: document.getElementById('qos').value.trim(),
                 nodes: document.getElementById('nodes').value,
                 ntasks_per_node: document.getElementById('ntasks').value,
                 memory: document.getElementById('memory').value,
@@ -576,14 +593,18 @@
                 '#!/bin/bash',
                 '#SBATCH --job-name=' + data.job_name,
                 '#SBATCH --partition=' + data.partition,
+            ];
+            if (data.account) lines.push('#SBATCH --account=' + data.account);
+            if (data.qos) lines.push('#SBATCH --qos=' + data.qos);
+            lines.push(
                 '#SBATCH --nodes=' + data.nodes,
                 '#SBATCH --ntasks-per-node=' + data.ntasks_per_node,
                 '#SBATCH --mem=' + data.memory + 'M',
                 '#SBATCH --time=' + data.walltime,
                 '#SBATCH --output=%j.out',
                 '#SBATCH --error=%j.err',
-                '',
-            ];
+                ''
+            );
             if (data.script_content) {
                 lines.push('# === Script del usuario ===');
                 lines.push(data.script_content);

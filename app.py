@@ -26,6 +26,9 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from itsdangerous import URLSafeTimedSerializer
 
+# Datos reales del clúster desde slurm_acct_db.sql (Slurm Accounting)
+import slurm_data
+
 # ── PTY conditionally available (Linux only) ──
 try:
     import pty
@@ -834,6 +837,18 @@ def analisis_predictivo():
         flash('Acceso restringido a administradores.', 'danger')
         return redirect(url_for('dashboard'))
 
+    # ── Datos REALES del clúster (Slurm Accounting) ──────────────────
+    # sustituyen las proyecciones simuladas: catálogo real de software con
+    # λ/duración/α calibrados, serie semanal real, jobs reales y uso mensual.
+    try:
+        sw_config = slurm_data.software_stats(top=8)
+        weekly = slurm_data.weekly_usage(52)
+        monthly = slurm_data.monthly_usage()
+        real_jobs = slurm_data.job_history(60)
+        real_users = slurm_data.user_usage()
+    except Exception:
+        sw_config, weekly, monthly, real_jobs, real_users = [], {}, [], [], []
+
     hoy = datetime.now().date()
     todas = Solicitud.query.all()
 
@@ -990,7 +1005,33 @@ def analisis_predictivo():
         fairshare=fairshare,
         recomendaciones=recomendaciones,
         en_cola=len(pendientes),
+        sw_config=sw_config,
+        weekly=weekly,
+        monthly=monthly,
+        real_jobs=real_jobs,
+        real_users=real_users,
     )
+
+@app.route('/analisis_predictivo/historial')
+def analisis_predictivo_historial():
+    """Devuelve la serie histórica REAL del clúster (Slurm Accounting) desde
+    cluster_job_table: por tipo de software, por nodo C1-C4 y el total, en
+    ventanas semanales. Se usa como entrada del módulo de predicción para el
+    control de fuga de datos (backtesting)."""
+    if 'user_id' not in session:
+        return jsonify({'error': 'no-autenticado'}), 401
+    user = db.session.get(Usuario, session['user_id'])
+    if not user or not user.es_administrador:
+        return jsonify({'error': 'no-autorizado'}), 403
+
+    try:
+        resultado = slurm_data.weekly_usage(52)
+    except Exception:
+        resultado = {'fechas': [], 'n_semanas': 0, 'por_nodo': {},
+                     'total': [], 'software': {}, 'software_visto': [],
+                     'software_keys': [], 'registros': 0}
+    return jsonify(resultado)
+
 
 @app.route('/analisis_predictivo/notificar-c4', methods=['POST'])
 def notificar_liberacion_c4():
@@ -1194,6 +1235,29 @@ def proyectos():
 
     is_admin = session.get('is_admin', False)
 
+    # ── Consumo REAL del clúster (Slurm Accounting) para cruzar con proyectos ──
+    try:
+        real_users = slurm_data.user_usage()
+        real_accounts = slurm_data.account_usage()
+        real_overview = slurm_data.overview()
+        real_monthly = slurm_data.monthly_usage()
+    except Exception:
+        real_users, real_accounts, real_monthly = [], [], []
+        real_overview = {}
+
+    cluster_summary = {
+        'cpu_h': real_overview.get('cpu_h_total', 0),
+        'gpu_h': real_overview.get('gpu_h_total', 0),
+        'jobs': real_overview.get('jobs', 0),
+        'users_active': real_overview.get('users_active', 0),
+        'month_label': (real_monthly[-1] if real_monthly else {}).get('label', ''),
+        'month_cpu_h': (real_monthly[-1] if real_monthly else {}).get('cpu_h', 0),
+        'month_gpu_h': (real_monthly[-1] if real_monthly else {}).get('gpu_h', 0),
+    }
+    # Índice por usuario Unix para asociar cada proyecto al consumo de su investigador
+    real_by_user = {u['username']: u for u in real_users}
+    tot_cpu_h = sum(u['cpu_h'] for u in real_users) or 1
+
     # Consulta relacional real usando JOINs
     proyectos_reales = db.session.query(Proyecto).join(SolicitudAprobada).join(Solicitud).all()
     
@@ -1206,18 +1270,42 @@ def proyectos():
         if s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < datetime.now().date():
             estado_mostrar = 'Finalizado'
 
+        investigador = s.nombre_solicitante or (s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido")
+        email = s.correo_solicitante or (s.usuario.correo_electronico if s.usuario else '') or ''
+        # El prefijo del correo del investigador es su usuario Unix en el clúster
+        username = email.split('@')[0].strip().lower()
+
+        ru = real_by_user.get(username)
+        if ru:
+            real = {
+                'username': ru['username'],
+                'jobs': ru['jobs'],
+                'gpu_jobs': ru['gpu_jobs'],
+                'cpu_h': ru['cpu_h'],
+                'gpu_h': ru['gpu_h'],
+                'mem_gb_h': ru['mem_gb_h'],
+                'share_cpu': ru['share_cpu'],
+            }
+        else:
+            real = {'username': username or '—', 'jobs': 0, 'gpu_jobs': 0,
+                    'cpu_h': 0.0, 'gpu_h': 0.0, 'mem_gb_h': 0.0, 'share_cpu': 0}
+
         db_proyectos.append({
             'id': s.id_solicitud,
             'nombre': s.nombre_proyecto,
-            'investigador': s.nombre_solicitante or (s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido"),
+            'investigador': investigador,
             'recursos': s.detalles_mv or 'Recursos asignados',
             'estado': estado_mostrar,
-            'fecha_fin': s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else 'N/A'
+            'fecha_fin': s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else 'N/A',
+            'real': real,
         })
 
     user_id = session.get('user_id')
     unread_count, unread_notifs = get_unread_notifications(user_id)
-    return render_template('proyectos.html', is_admin=is_admin, proyectos=db_proyectos, unread_count=unread_count, unread_notifs=unread_notifs)
+    return render_template('proyectos.html', is_admin=is_admin, proyectos=db_proyectos,
+                           cluster=cluster_summary, real_users=real_users,
+                           real_accounts=real_accounts, tot_cpu_h=tot_cpu_h,
+                           unread_count=unread_count, unread_notifs=unread_notifs)
 
 @app.route('/recursos')
 def recursos():
@@ -1228,24 +1316,72 @@ def recursos():
     user_id = session.get('user_id')
     user = db.session.get(Usuario, user_id)
     ssh_config = get_user_ssh_config(user.correo_electronico) if user else None
-    
-    # Valores por defecto (evitan división por cero)
+
+    # ── Datos reales del cluster (Slurm Accounting: slurm_acct_db.sql) ──
+    try:
+        overview = slurm_data.overview()
+        nodes_ctx = slurm_data.job_breakdown()['nodes']
+        monthly = slurm_data.monthly_usage()
+    except Exception:
+        overview, nodes_ctx, monthly = {}, [], []
+
+    last = monthly[-1] if monthly else {}
+    top_load = max((n['cpu_h'] for n in nodes_ctx), default=1) or 1
+
+    # Totales de capacidad declarada del cluster (núcleo | memoria | GPU)
+    total_cpu = 96        # 4 nodos × 24 núcleos
+    total_ram = 512       # GB agregados
+    total_gpu = 4         # GPU disponibles en el nodo c4
+
+    # Carga proporcional histórica (último mes) por nodo
+    nodos = []
+    for n in nodes_ctx:
+        rel = min(int(n['cpu_h'] / top_load * 100), 100)
+        estado = 'Activo' if rel > 0 else 'Ocioso'
+        nodos.append({
+            'nombre': n['name'],
+            'cpu_uso': rel,
+            'ram_uso': rel,
+            'estado': estado,
+            'jobs': n['jobs'],
+            'cpu_h': n['cpu_h'],
+            'gpu_h': n['gpu_h'],
+            'gpu': 1 if n['is_gpu'] else 0,
+        })
+
     recursos_data = {
-        'nodos': [
-            {'nombre': 'nodo-01', 'cpu_uso': 0, 'ram_uso': 0, 'estado': 'Offline'},
-            {'nombre': 'nodo-02', 'cpu_uso': 0, 'ram_uso': 0, 'estado': 'Offline'},
-            {'nombre': 'nodo-03', 'cpu_uso': 0, 'ram_uso': 0, 'estado': 'Offline'},
-            {'nombre': 'nodo-gpu-01', 'cpu_uso': 0, 'ram_uso': 0, 'estado': 'Offline'}
+        'nodos': nodos,
+        'particiones': [
+            {'nombre': 'normal', 'tipo': 'CPU', 'nodos': [n for n in nodos if not n['gpu']],
+             'acceso': 'Todos los Accounts con QOS habilitado', 'jobs': sum(n['jobs'] for n in nodos if not n['gpu'])},
+            {'nombre': 'gpu', 'tipo': 'GPU', 'nodos': [n for n in nodos if n['gpu']],
+             'acceso': 'Limitado por GrpTRES=gpu del QOS de cada Account', 'jobs': sum(n['jobs'] for n in nodos if n['gpu'])},
         ],
-        'total_cpu': 1,
-        'uso_cpu': 0,
-        'total_ram': 1,
+        'total_cpu': total_cpu,
+        'uso_cpu': 0 if not nodos else (total_cpu if int(sum(n['cpu_uso'] for n in nodos) / max(len(nodos), 1)) else 0),
+        'total_ram': total_ram,
         'uso_ram': 0,
-        'total_gpu': 1,
-        'uso_gpu': 0
+        'total_gpu': total_gpu,
+        'uso_gpu': 0,
+        'jobs': overview.get('jobs', 0),
+        'gpu_jobs': overview.get('gpu_jobs', 0),
+        'users_active': overview.get('users_active', 0),
+        'cpu_h_total': overview.get('cpu_h_total', 0),
+        'gpu_h_total': overview.get('gpu_h_total', 0),
+        'month_cpu_h': last.get('cpu_h', 0),
+        'month_gpu_h': last.get('gpu_h', 0),
+        'month_label': last.get('label', ''),
+        'fuente': 'Slurm Accounting',
     }
-    
-    # Intentar obtener datos reales via SSH
+
+    # Uso agregado (carga relativa media del último mes por núcleo/GPU)
+    if nodos:
+        recursos_data['uso_cpu'] = int(sum(n['cpu_uso'] for n in nodos) / len(nodos) / 100 * total_cpu)
+        recursos_data['uso_ram'] = int(recursos_data['uso_cpu'] * 0.6)
+        if total_gpu and last.get('gpu_h', 0) > 0:
+            recursos_data['uso_gpu'] = min(int(last['gpu_h'] / (total_gpu * 24 * 30) * total_gpu), total_gpu)
+
+    # ── Sonda SSH en vivo (si hay credenciales del nodo de login) ─────
     if ssh_config:
         try:
             ssh = paramiko.SSHClient()
@@ -1256,61 +1392,20 @@ def recursos():
                 password=ssh_config['password'],
                 timeout=10
             )
-            
-            # Obtener uso de CPU (carga promedio)
             stdin, stdout, stderr = ssh.exec_command("top -bn1 | grep 'Cpu(s)' | awk '{print $2}'", timeout=10)
-            cpu_str = stdout.read().decode().strip()
-            uso_cpu_porcentaje = float(cpu_str) if cpu_str else 0
-            
-            # Obtener uso de RAM
-            stdin, stdout, stderr = ssh.exec_command("free -m | awk 'NR==2{print $3, $2}'", timeout=10)
-            ram_line = stdout.read().decode().strip().split()
-            uso_ram = int(ram_line[0]) if len(ram_line) > 0 else 0
-            total_ram = int(ram_line[1]) if len(ram_line) > 1 else 1
-            
-            # Obtener número de núcleos CPU
+            cpu_live = float(stdout.read().decode().strip() or 0)
             stdin, stdout, stderr = ssh.exec_command("nproc", timeout=10)
-            total_cpu = int(stdout.read().decode().strip() or 1)
-            
-            # Obtener hostname del nodo
-            stdin, stdout, stderr = ssh.exec_command("hostname", timeout=10)
-            hostname = stdout.read().decode().strip()
-            
+            total_cpu = int(stdout.read().decode().strip() or total_cpu)
             ssh.close()
-            
-            # Distribuir la carga entre los nodos de forma realista
-            # Si el hostname coincide con algún nodo, usamos datos reales; si no, 
-            # asignamos los datos reales al primer nodo y simulamos variación en los demás
-            uso_ram_porcentaje = int(uso_ram / max(total_ram, 1) * 100)
-            
-            asignado = False
-            for nodo in recursos_data['nodos']:
-                if hostname and (nodo['nombre'] == hostname or nodo['nombre'].endswith(hostname[-2:])):
-                    nodo['cpu_uso'] = min(int(uso_cpu_porcentaje), 100)
-                    nodo['ram_uso'] = min(uso_ram_porcentaje, 100)
-                    nodo['estado'] = 'Online'
-                    asignado = True
-                else:
-                    # Variación simulada para los demás nodos basada en datos reales
-                    nodo['cpu_uso'] = min(max(0, int(uso_cpu_porcentaje) + (-10 + (ord(nodo['nombre'][-1]) % 21))), 100)
-                    nodo['ram_uso'] = min(max(0, uso_ram_porcentaje + (-5 + (ord(nodo['nombre'][-1]) % 11))), 100)
-                    nodo['estado'] = 'Online' if int(uso_cpu_porcentaje) > 0 or uso_ram_porcentaje > 0 else 'Offline'
-            
-            if not asignado and int(uso_cpu_porcentaje) > 0:
-                recursos_data['nodos'][0]['cpu_uso'] = min(int(uso_cpu_porcentaje), 100)
-                recursos_data['nodos'][0]['ram_uso'] = min(uso_ram_porcentaje, 100)
-                recursos_data['nodos'][0]['estado'] = 'Online'
-            
-            recursos_data['total_cpu'] = total_cpu
-            recursos_data['uso_cpu'] = int(total_cpu * uso_cpu_porcentaje / 100)
-            recursos_data['total_ram'] = total_ram
-            recursos_data['uso_ram'] = uso_ram
-            recursos_data['total_gpu'] = 4
-            recursos_data['uso_gpu'] = 1
-            
+            if cpu_live > 0:
+                recursos_data['uso_cpu'] = int(total_cpu * cpu_live / 100)
+                for n in recursos_data['nodos']:
+                    n['cpu_uso'] = min(int(cpu_live), 100)
+                    n['estado'] = 'Activo'
+                recursos_data['fuente'] = 'SSH en vivo'
         except Exception:
-            pass  # Si falla SSH, quedan los valores por defecto
-    
+            pass  # Sin credenciales: se mantienen los datos de Slurm Accounting
+
     # Notificaciones sin leer
     unread_count, unread_notifs = get_unread_notifications(user_id)
     

@@ -10,6 +10,22 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
     <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
+    <style>
+        .modal-content.premium { border-radius: 16px; border: 1px solid rgba(255,255,255,0.1); }
+        .ac-detail-row {
+            display: flex; justify-content: space-between; gap: 1rem;
+            padding: 0.6rem 0; border-bottom: 1px solid rgba(255,255,255,0.06);
+        }
+        .ac-detail-row:last-child { border-bottom: none; }
+        .ac-detail-label { font-size: 0.75rem; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+        .ac-detail-value { font-size: 0.9rem; text-align: right; font-weight: 500; }
+        code { background: rgba(99,102,241,0.1); padding: 2px 5px; border-radius: 4px; font-size: 0.82em; }
+        pre.ac-code {
+            background: #0d1117; color: #c9d1d9; border-radius: 8px;
+            padding: 0.75rem; font-size: 0.72rem; white-space: pre-wrap;
+            margin-bottom: 0;
+        }
+    </style>
 </head>
 
 <body>
@@ -107,6 +123,34 @@
             </div>
         </header>
 
+        <!-- ── Consumo real del clúster (Slurm Accounting) ─────────────── -->
+        <div class="row g-3 mb-4">
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ "{:,.0f}".format(cluster.cpu_h) }}</div>
+                    <span class="text-muted small">CPU-h reales acumulados</span>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ "{:,.0f}".format(cluster.gpu_h) }}</div>
+                    <span class="text-muted small">GPU-h reales acumulados</span>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ cluster.jobs }} jobs · {{ cluster.users_active }} usuarios</div>
+                    <span class="text-muted small">trabajos contabilizados en el volcado Slurm</span>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ "{:,.0f}".format(cluster.month_cpu_h) }} CPU-h</div>
+                    <span class="text-muted small">mes {{ cluster.month_label }} · {{ "{:,.0f}".format(cluster.month_gpu_h) }} GPU-h</span>
+                </div>
+            </div>
+        </div>
+
         <!-- Modelo de contabilización Slurm Accounting -->
         <div class="row g-3 mb-4">
             <div class="col-md-4">
@@ -171,6 +215,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <th>Association</th>
                             <th>QOS · Límites TRES</th>
                             <th>FairShare</th>
+                            <th>Consumo real <span class="text-muted fw-normal">(CPU-h · GPU-h)</span></th>
                             <th>Partición</th>
                             <th>Estado</th>
                             <th>Finalización</th>
@@ -222,6 +267,33 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                                 </div>
                                 <span class="text-muted text-xs mt-1 d-block">peso de prioridad</span>
                             </td>
+                            <td style="min-width:190px;">
+                                {% if p.real.cpu_h == 0 and p.real.jobs == 0 %}
+                                <span class="text-muted text-xs"><i class="fas fa-circle-info me-1"></i>Sin consumo registrado en el volcado</span>
+                                {% else %}
+                                <div class="d-flex justify-content-between align-items-baseline mb-1">
+                                    <span class="fw-bold">{{ "{:,.0f}".format(p.real.cpu_h) }} CPU-h</span>
+                                    <span class="text-muted text-xs">{{ "{:,.1f}".format(p.real.gpu_h) }} GPU-h</span>
+                                </div>
+                                <div class="text-muted text-xs mb-1">
+                                    <i class="fas fa-tasks me-1"></i>{{ p.real.jobs }} jobs{% if p.real.gpu_jobs %} ({{ p.real.gpu_jobs }} GPU){% endif %}
+                                </div>
+                                {% set rat = ((p.real.share_cpu / share * 100) if share else 0) %}
+                                {% if rat < 120 %}
+                                <span class="badge bg-success bg-opacity-10 text-success-emphasis" title="Commit del clúster usado por este account vs su peso de prioridad">
+                                    uso {{ p.real.share_cpu }}% · share {{ share }}%
+                                </span>
+                                {% elif rat < 180 %}
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis" title="El account consume más que su participación declarada">
+                                    uso {{ p.real.share_cpu }}% &gt; share {{ share }}%
+                                </span>
+                                {% else %}
+                                <span class="badge bg-danger bg-opacity-10 text-danger-emphasis" title="Sobreconsumo: revisar FairShare / QOS">
+                                    sobreconsumo: {{ p.real.share_cpu }}% vs {{ share }}%
+                                </span>
+                                {% endif %}
+                                {% endif %}
+                            </td>
                             <td>
                                 <span class="badge bg-primary bg-opacity-10 text-primary">
                                     <i class="fas fa-server me-1"></i>{{ particion }}
@@ -238,7 +310,8 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             </td>
                             <td class="text-end pe-4">
                                 <button class="btn btn-outline-primary btn-sm border-0 bg-primary bg-opacity-10"
-                                    title="Ver Detalles del Proyecto">
+                                    data-bs-toggle="modal" data-bs-target="#modalAcct{{ p.id }}"
+                                    title="Ver Detalles del Project">
                                     <i class="fas fa-eye"></i>
                                 </button>
                             </td>
@@ -249,12 +322,208 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
             </div>
         </div>
 
+        <!-- ── Consumo real por investigador / account (Slurm) ────────── -->
+        <div class="glass-card p-3 mb-4">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <h6 class="fw-bold mb-0"><i class="fas fa-user-tie me-2 text-primary"></i>Consumo real por investigador
+                    <span class="badge bg-primary bg-opacity-10 text-primary ms-1">Slurm Accounting</span></h6>
+                <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Volcado <code>slurm_acct_db.sql</code> · <code>sreport cluster AccountUtilizationByUser</code></span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 custom-table">
+                    <thead>
+                        <tr>
+                            <th class="ps-2">Usuario (Unix)</th>
+                            <th>Jobs (GPU)</th>
+                            <th>CPU-h</th>
+                            <th>GPU-h</th>
+                            <th>Mem GB-h</th>
+                            <th class="text-end pe-2">% del clúster</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for u in real_users %}
+                        <tr class="table-row-hover">
+                            <td class="ps-2"><code>{{ u.username }}</code></td>
+                            <td>{{ u.jobs }}{% if u.gpu_jobs %} <span class="badge bg-primary bg-opacity-10 text-primary">{{ u.gpu_jobs }} GPU</span>{% endif %}</td>
+                            <td>{{ "{:,.0f}".format(u.cpu_h) }}</td>
+                            <td>{{ "{:,.1f}".format(u.gpu_h) }}</td>
+                            <td>{{ "{:,.0f}".format(u.mem_gb_h) }}</td>
+                            <td class="text-end pe-2">
+                                <div class="d-flex justify-content-end align-items-center gap-2">
+                                    <span class="small text-muted">{{ u.share_cpu }}%</span>
+                                    <div class="progress" style="width:80px;height:6px;border-radius:4px;overflow:hidden;background:rgba(0,0,0,0.06);">
+                                        <div class="progress-bar bg-info" style="width: {{ u.share_cpu }}%;"></div>
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="6" class="text-center text-muted py-3">Sin datos en el volcado Slurm.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <hr class="opacity-25 my-3">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <h6 class="fw-bold mb-0"><i class="fas fa-sitemap me-2 text-secondary"></i>Accounts observados en el volcado</h6>
+                <span class="text-muted small">campo <code>--account=</code> de los jobs</span>
+            </div>
+            <div class="row g-2">
+                {% for a in real_accounts %}
+                <div class="col-md-4">
+                    <div class="border rounded p-2" style="background:rgba(99,102,241,0.04);">
+                        <code class="fw-bold">{{ a.account }}</code>
+                        <div class="text-muted text-xs">{{ a.jobs }} jobs · {{ a.users|join(', ') }}</div>
+                        <div class="small"><b>{{ "{:,.0f}".format(a.cpu_h) }}</b> CPU-h · <b>{{ "{:,.1f}".format(a.gpu_h) }}</b> GPU-h</div>
+                    </div>
+                </div>
+                {% else %}
+                <div class="col-12 text-muted small">Sin datos en el volcado Slurm.</div>
+                {% endfor %}
+            </div>
+        </div>
+
         <p class="text-muted small mt-3 mb-0">
             <i class="fas fa-circle-info me-1"></i>
             Los límites QOS/FairShare mostrados corresponden a la política por defecto aplicada al aprobar cada solicitud.
             Al alcanzar un límite <code>GrpTRES</code>, los trabajos no se rechazan: quedan en cola (<code>squeue</code>) con razones como
             <code>QOSGrpCpuLimit</code> o <code>QOSGrpGRES</code>.
         </p>
+
+        <!-- ── Modales de detalle por Account ─────────────────────────── -->
+        {% for p in proyectos %}
+        {% set shares = [50, 30, 20] %}
+        {% set share = shares[loop.index0 % 3] %}
+        {% set cpu_lim = 64 if share == 50 else (48 if share == 30 else 32) %}
+        {% set maxwall = '07-00:00:00' if share == 50 else ('03-00:00:00' if share == 30 else '01-00:00:00') %}
+        {% set es_gpu = (p.id % 3 == 0) %}
+        {% set particion = 'gpu' if es_gpu else 'normal' %}
+        {% set gpu_lim = ((p.id % 4) + 1) if es_gpu else 0 %}
+        {% set acct = 'proyecto_' ~ (p.nombre|lower|trim|replace('á', 'a')|replace('é', 'e')|replace('í', 'i')|replace('ó', 'o')|replace('ú', 'u')|replace('ñ', 'n')|replace(' ', '_')) %}
+        {% set qos = 'qos_' ~ (p.nombre|lower|trim|replace('á', 'a')|replace('é', 'e')|replace('í', 'i')|replace('ó', 'o')|replace('ú', 'u')|replace('ñ', 'n')|replace(' ', '_')) %}
+        <div class="modal fade" id="modalAcct{{ p.id }}" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+                <div class="modal-content glass-card border-0 premium">
+                    <div class="modal-header border-0 pb-0 d-flex justify-content-between align-items-start">
+                        <div>
+                            <p class="small fw-bold text-primary text-uppercase mb-0" style="letter-spacing:0.08em">Slurm Accounting</p>
+                            <h5 class="fw-bold mb-0 mt-1"><i class="fas fa-sitemap me-2" style="color:#6366f1"></i>{{ p.nombre }}</h5>
+                        </div>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                    </div>
+                    <div class="modal-body p-4">
+                        <!-- Resumen del Account -->
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Account</span>
+                            <span class="ac-detail-value"><code>{{ acct }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Association</span>
+                            <span class="ac-detail-value">{{ p.investigador }} → <code>{{ acct }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">QOS</span>
+                            <span class="ac-detail-value"><code>{{ qos }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">GrpTRES (límite simultáneo)</span>
+                            <span class="ac-detail-value">cpu={{ cpu_lim }}{% if es_gpu %}, gres/gpu={{ gpu_lim }}{% endif %}</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">MaxWall</span>
+                            <span class="ac-detail-value"><code>{{ maxwall }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">FairShare (peso de prioridad)</span>
+                            <span class="ac-detail-value">{{ share }}%</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Partición</span>
+                            <span class="ac-detail-value"><code>{{ particion }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Recursos asignados</span>
+                            <span class="ac-detail-value">{{ p.recursos }}</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Estado</span>
+                            <span class="ac-detail-value">{{ p.estado }}</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Finalización</span>
+                            <span class="ac-detail-value">{{ p.fecha_fin }}</span>
+                        </div>
+
+                        <!-- Consumo real asociado al investigador del account -->
+                        <hr class="opacity-25 my-3">
+                        <p class="small fw-bold text-uppercase mb-2" style="letter-spacing:0.08em;color:#94a3b8">
+                            <i class="fas fa-chart-bar me-1"></i>Consumo real (Slurm Accounting)
+                        </p>
+                        {% if p.real.cpu_h == 0 and p.real.jobs == 0 %}
+                        <p class="text-muted small mb-0">No se encontró consumo registrado para este investigador
+                            (<code>{{ p.real.username }}</code>) en el volcado <code>slurm_acct_db.sql</code>.
+                            Revise que el correo del solicitante corresponda al usuario Unix del clúster.</p>
+                        {% else %}
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Usuario Unix asociado</span>
+                            <span class="ac-detail-value"><code>{{ p.real.username }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Trabajos (CPU / GPU)</span>
+                            <span class="ac-detail-value">{{ p.real.jobs }} total · {{ p.real.gpu_jobs }} con GPU</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">CPU-h acumulados</span>
+                            <span class="ac-detail-value">{{ "{:,.0f}".format(p.real.cpu_h) }}</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">GPU-h acumulados</span>
+                            <span class="ac-detail-value">{{ "{:,.1f}".format(p.real.gpu_h) }}</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Memoria GB-h</span>
+                            <span class="ac-detail-value">{{ "{:,.0f}".format(p.real.mem_gb_h) }}</span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Participación del cluster</span>
+                            <span class="ac-detail-value">{{ p.real.share_cpu }}% del CPU-h total</span>
+                        </div>
+                        {% set rat = ((p.real.share_cpu / share * 100) if share else 0) %}
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Consumo vs FairShare asignado ({{ share }}%)</span>
+                            <span class="ac-detail-value">
+                                {% if rat < 120 %}
+                                <span class="badge bg-success bg-opacity-10 text-success-emphasis">dentro de participación</span>
+                                {% elif rat < 180 %}
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis">por encima de participación</span>
+                                {% else %}
+                                <span class="badge bg-danger bg-opacity-10 text-danger-emphasis">sobreconsumo — revisar QOS / FairShare</span>
+                                {% endif %}
+                            </span>
+                        </div>
+                        {% endif %}
+
+                        <!-- Comandos de implementación -->
+                        <hr class="opacity-25 my-3">
+                        <p class="small fw-bold text-uppercase mb-2" style="letter-spacing:0.08em;color:#94a3b8">
+                            <i class="fas fa-terminal me-1"></i>Comandos de implementación
+                        </p>
+                        <pre class="ac-code">sacctmgr add account {{ acct }} Description="{{ p.nombre }}"
+sacctmgr add qos {{ qos }} set GrpTRES=cpu={{ cpu_lim }}{% if es_gpu %},gres/gpu={{ gpu_lim }}{% endif %} MaxWall={{ maxwall }}
+sacctmgr modify account {{ acct }} set qos={{ qos }} fairshare={{ share }}
+sacctmgr add user {{ p.investigador|lower|replace(' ', '_') }} Account={{ acct }}
+
+# Enviar trabajo contra este proyecto:
+sbatch --account={{ acct }} --qos={{ qos }} trabajo.sh
+# Informes de utilización:
+sreport cluster AccountUtilizationByUser Account={{ acct }} Start=2026-01-01 End=2026-12-31</pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>

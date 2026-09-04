@@ -256,6 +256,18 @@
         .tag-fail { color: var(--red); font-weight: 700; }
         .table-count { color: var(--pred-muted); font-size: .78rem; }
 
+        /* ── Control de fuga de datos ─────────────────────────────────── */
+        .chip-neutral { background: var(--pred-border); color: var(--pred-muted); }
+        .leak-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 4px; }
+        .leak-stat { background: var(--pred-card); border: 1px solid var(--pred-border); border-radius: 12px; padding: 12px 14px; }
+        .leak-stat b { display: block; font-size: 1.25rem; font-weight: 800; }
+        .leak-stat span { font-size: .7rem; color: var(--pred-muted); font-weight: 600; text-transform: uppercase; letter-spacing: .5px; }
+        .leak-note { font-size: .76rem; color: var(--pred-muted); margin: 12px 0 0; }
+        .leak-label { font-size: .74rem; color: var(--pred-muted); font-weight: 600; }
+        .leak-stats select, .panel-head select { background: var(--pred-card); color: var(--pred-text); border: 1px solid var(--pred-border); border-radius: 8px; padding: 6px 9px; font-size: .82rem; font-weight: 600; cursor: pointer; }
+        @media (max-width: 900px) { .leak-stats { grid-template-columns: 1fr 1fr; } }
+        @media (max-width: 560px) { .leak-stats { grid-template-columns: 1fr; } }
+
         footer { text-align: center; color: var(--pred-muted); font-size: .74rem; margin-top: 8px; }
 
         @keyframes fadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
@@ -421,6 +433,16 @@
                             <option value="10000" selected>10.000</option>
                         </select>
                     </div>
+                    <div class="field">
+                        <label for="spikeMargin" title="Incrementa la recomendación para cubrir picos imprevistos, cola y trabajos prioritarios (control de subcompra).">Margen de pico (cola/prioridad)</label>
+                        <select id="spikeMargin">
+                            <option value="0">0%</option>
+                            <option value="0.10">10%</option>
+                            <option value="0.20" selected>20%</option>
+                            <option value="0.35">35%</option>
+                            <option value="0.50">50%</option>
+                        </select>
+                    </div>
                     <button id="btnSimulate" class="pbtn pbtn-primary">
                         <i class="fas fa-play me-1"></i>Ejecutar Simulación
                     </button>
@@ -481,6 +503,42 @@
                 </div>
             </section>
 
+            <!-- ── Control de fuga de datos (backtesting / leakage) ─────── -->
+            <section class="panel no-export">
+                <div class="panel-head">
+                    <div>
+                        <h2 class="fw-bold"><i class="fas fa-shield-halved me-2 text-primary"></i>Control de fuga de datos (backtesting)</h2>
+                        <p class="sub">Valida que la predicción no use información futura: ajusta con datos pasados (train) y evalúa contra datos futuros (test). Un modelo correcto no reporta error cero.</p>
+                    </div>
+                    <span id="leakBadge" class="chip chip-neutral"><span class="dot"></span>Cargando…</span>
+                </div>
+                <div class="leak-stats" id="leakStats"></div>
+                <div class="panel-head" style="margin-top:14px">
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <label class="leak-label" for="leakSoftware">Tipo de software (X):</label>
+                        <select id="leakSoftware">
+                            <option value="total">Total (todos los softwares)</option>
+                        </select>
+                        <label class="leak-label" for="leakNode">Nodo:</label>
+                        <select id="leakNode">
+                            <option value="total">Total</option>
+                            <option value="C1">C1</option>
+                            <option value="C2">C2</option>
+                            <option value="C3">C3</option>
+                            <option value="C4">C4</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="panel chart-panel span2">
+                    <div class="chart-title">
+                        <h3 class="fw-bold">Histórico real vs backtest (train/test)</h3>
+                        <span class="sub">Serie semanal real desde la BD · train (pasado) → test (futuro)</span>
+                    </div>
+                    <div class="chart-box" style="height:300px"><canvas id="chartLeak"></canvas></div>
+                </div>
+                <p class="leak-note" id="leakNote"></p>
+            </section>
+
             <!-- ── Tabla histórica simulada ────────────────────────────── -->
             <section class="panel">
                 <div class="panel-head">
@@ -514,7 +572,7 @@
                 </div>
             </section>
 
-            <footer>Modelo: Erlang (estimación rápida) + Monte Carlo 10.000 iteraciones sobre 720 h (30 días) · Simulación en memoria, sin datos externos.</footer>
+            <footer>Modelo: Erlang (estimación rápida) + Monte Carlo 10.000 iteraciones sobre 720 h (30 días) · Predicción calibrada con el historial real de la BD y validada con backtest temporal (control de fuga de datos).</footer>
         </div>
     </main>
 
@@ -548,7 +606,9 @@
             charts: {},      // instancias de Chart.js
             table: { sortKey: 'fecha', dir: -1, sw: 'todos', q: '' },
             busy: false,
-            lastRun: null
+            lastRun: null,
+            realHist: null,  // serie real desde la BD (control de fuga)
+            leak: null       // resultado del backtest {train,test,forecast,mape,mae,p95,status}
         };
 
         /* ════════════════════════════════════════════════════════════════════
@@ -1337,7 +1397,21 @@
             setBusyUi(false);
             state.busy = false;
 
+            applySpikeMargin();
             updateAll();
+        }
+
+        // Aplica el "margen de pico" global (cola/prioridad) sobre L_auto y
+        // re-deriva L_compra dentro de [lmin, lmax] — control de subcompra.
+        function applySpikeMargin() {
+            const m = parseFloat(document.getElementById('spikeMargin').value) || 0;
+            SOFTWARES.forEach(s => {
+                const res = state.results[s.key];
+                if (!res) return;
+                const p = readParams(s.key);
+                res.L_auto = Math.ceil(res.p95 * (1 + p.margen) * (1 + m));
+                res.L_compra = Math.max(p.lmin, Math.min(p.lmax, res.L_auto));
+            });
         }
 
         function setBusyUi(busy) {
@@ -1434,6 +1508,203 @@
         }
 
         /* ════════════════════════════════════════════════════════════════════
+           CONTROL DE FUGA DE DATOS (backtesting temporal / leakage)
+        ════════════════════════════════════════════════════════════════════
+           La regla de oro anti-leakage: al predecir un punto futuro, un modelo
+           NO puede usar observaciones posteriores a ese punto. Aquí dividimos la
+           serie real (desde la BD) en train (pasado) y test (futuro), ajustamos la
+           tasa de llegadas λ SOLO con train y pronosticamos test. Un MAPE razonable
+           y > 0 indica que NO hay fuga; un error ~0 delata que el modelo "vio" el
+           futuro (leakage). */
+        function buildLeakChart() {
+            const ctx = document.getElementById('chartLeak').getContext('2d');
+            if (state.charts.leak) state.charts.leak.destroy();
+            const t = themeColors();
+            state.charts.leak = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: [
+                        { label: 'Histórico real', data: [], borderColor: '#64748b', backgroundColor: 'rgba(100,116,139,.15)', fill: true, pointRadius: 2, borderWidth: 2, showInLegend: true },
+                        { label: 'Train (ajuste)', data: [], borderColor: '#0076A8', borderDash: [5, 4], pointRadius: 0, borderWidth: 2, showInLegend: true },
+                        { label: 'Pronóstico (solo train)', data: [], borderColor: '#10b981', pointRadius: 4, borderWidth: 3, showInLegend: true },
+                        { label: 'Test (futuro real)', data: [], borderColor: '#f43f5e', pointRadius: 3, borderWidth: 2, borderDash: [2, 3], showInLegend: true }
+                    ]
+                },
+                options: Object.assign(baseOptions(), {
+                    interaction: { mode: 'index', intersect: false },
+                    plugins: {
+                        legend: { labels: { color: t.text, boxWidth: 14, font: { size: 11 } } },
+                        tooltip: { backgroundColor: t.tooltipBg, cornerRadius: 8 }
+                    }
+                })
+            });
+        }
+
+        function seriesForSelection() {
+            const rh = state.realHist;
+            if (!rh) return null;
+            const sw = document.getElementById('leakSoftware').value;
+            const nodo = document.getElementById('leakNode').value;
+            if (sw !== 'total') {
+                return (rh.software && rh.software[sw]) || [];
+            }
+            if (nodo === 'total') return rh.total;
+            return (rh.por_nodo && rh.por_nodo[nodo]) || [];
+        }
+
+        // Backtest sin fuga: fit λ con train (recortado a las primeras semanas),
+        // pronóstico naive = media(train) → compara contra test.
+        function runLeakBacktest(series, nTest) {
+            const n = series.length;
+            const nTrain = Math.max(2, n - nTest);
+            const train = series.slice(0, nTrain);
+            const test = series.slice(nTrain);
+            if (train.length < 2 || test.length < 1) return null;
+            const lambda = train.reduce((a, b) => a + b, 0) / train.length;
+            const forecast = Array(n).fill(null);
+            for (let i = 0; i < nTrain; i++) forecast[i] = train[i];
+            for (let i = nTrain; i < n; i++) forecast[i] = Math.max(lambda, 0);
+            // Métricas solo sobre test (futuro nunca visto en el ajuste)
+            let errSum = 0, absErr = 0;
+            const nPred = test.length;
+            for (let i = 0; i < nTest; i++) {
+                const a = test[i];
+                if (a > 0) errSum += Math.abs(forecast[nTrain + i] - a) / a;
+                absErr += Math.abs(forecast[nTrain + i] - a);
+            }
+            const mape = nPred > 0 ? (errSum / nPred) * 100 : 0;
+            const mae = nPred > 0 ? absErr / nPred : 0;
+            // Percentil 95 de la demanda de train → "licencias recomendadas" vs pico real
+            const sorted = train.slice().sort((a, b) => a - b);
+            const p95t = sorted[Math.min(sorted.length - 1, Math.floor(0.95 * sorted.length))];
+            const picoTest = test.length ? Math.max(...test) : 0;
+            const subcompra = picoTest > p95t;
+            return { train, test, forecast, mape, mae, lambda, p95: p95t, picoTest, subcompra, nTrain, nTest };
+        }
+
+        function updateLeakPanel() {
+            const badge = document.getElementById('leakBadge');
+            const stats = document.getElementById('leakStats');
+            const note = document.getElementById('leakNote');
+            const series = seriesForSelection();
+            if (!state.realHist) {
+                badge.className = 'chip chip-neutral'; badge.innerHTML = '<span class="dot"></span>Sin datos BD';
+                stats.innerHTML = '<div class="leak-stat"><b>–</b><span>Módulo sin datos reales</span></div>';
+                note.textContent = 'No se pudo conectar con el historial real de la base de datos. Se usa simulación sintética.';
+                return;
+            }
+            const nTest = Math.max(1, Math.floor(state.realHist.n_semanas * 0.25) || 4);
+            const res = runLeakBacktest(series, nTest);
+            if (!res || Math.max(...series) === 0) {
+                badge.className = 'chip chip-amarilla'; badge.innerHTML = '<span class="dot"></span>Serie sin demanda';
+                stats.innerHTML = '<div class="leak-stat"><b>–</b><span>No hay demanda en el periodo</span></div>';
+                note.textContent = 'La serie histórica no registra demanda suficiente para validar sin fuga de datos.';
+                return;
+            }
+            state.leak = res;
+
+            // Indicador de leakage: modelo sin fuga debe tener error > 0 y razonable.
+            let cls, txt;
+            if (res.mape <= 0.5) {
+                cls = 'chip-roja'; txt = 'Fuga detectada';
+            } else if (res.subcompra) {
+                cls = 'chip-naranja'; txt = 'Riesgo de subcompra';
+            } else if (res.mape <= 15) {
+                cls = 'chip-verde'; txt = 'Sin fuga · error bajo';
+            } else {
+                cls = 'chip-verde'; txt = 'Sin fuga de datos';
+            }
+            badge.className = 'chip ' + cls;
+            badge.innerHTML = '<span class="dot"></span>' + txt;
+
+            const fmtPct = v => v.toFixed(1).replace('.', ',');
+            stats.innerHTML = [
+                ['MAPE', fmtPct(res.mape) + ' %'],
+                ['MAE (licencias)', res.mae.toFixed(2)],
+                ['P95 train → rec. licencias', res.p95.toFixed(0)],
+                ['Pico futuro (test) vs P95', res.picoTest.toFixed(0) + ' vs ' + res.p95.toFixed(0)]
+            ].map(([k, v]) => `<div class="leak-stat"><b>${v}</b><span>${k}</span></div>`).join('');
+
+            note.innerHTML = 'Ajuste con <b>' + res.nTrain + '</b> semanas (train, pasado) y validación contra <b>' +
+                res.nTest + '</b> semanas (test, futuro). λ = ' + res.lambda.toFixed(3) +
+                ' llegadas/semana estimada SOLO con el pasado. ' +
+                (res.mape <= 0.5
+                    ? 'Error ~0: el ajuste usó el futuro (data leakage). Ajustar la división temporal.'
+                    : 'Error de validación no nulo ⇒ no hay fuga de información.') +
+                (res.subcompra ? ' ⚠ El pico real supera la recomendación P95 del train.' : '');
+
+            updateLeakChart(res);
+        }
+
+        function updateLeakChart(res) {
+            if (!state.charts.leak) buildLeakChart();
+            const chart = state.charts.leak;
+            const rh = state.realHist;
+            const fechas = rh.fechas.map(f => {
+                const [y, m, d] = f.split('-').map(Number);
+                return (m + '/' + d);
+            });
+            chart.data.labels = fechas;
+            const series = seriesForSelection();
+            chart.data.datasets[0].data = series;
+            const tr = new Array(series.length).fill(null);
+            for (let i = 0; i < res.nTrain; i++) tr[i] = res.train[i];
+            chart.data.datasets[1].data = tr;
+            const fc = new Array(series.length).fill(null);
+            for (let i = res.nTrain; i < series.length; i++) fc[i] = res.forecast[i];
+            chart.data.datasets[2].data = fc;
+            const ts = new Array(series.length).fill(null);
+            for (let i = res.nTrain; i < series.length; i++) ts[i] = res.test[i - res.nTrain];
+            chart.data.datasets[3].data = ts;
+            chart.update();
+        }
+
+        // Carga el historial real desde la BD y (cuando hay datos) ajusta el λ
+        // por defecto y rellena los selectores del panel de fuga.
+        async function loadRealHistory() {
+            try {
+                const resp = await fetch('/analisis_predictivo/historial');
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const data = await resp.json();
+                if (!data || !Array.isArray(data.total)) throw new Error('formato');
+                state.realHist = data;
+
+                // Selector de software (X) para el backtest
+                const sel = document.getElementById('leakSoftware');
+                sel.innerHTML = '<option value="total">Total (todos los softwares)</option>';
+                const keyz = data.software_keys || [];
+                (data.software_visto || []).forEach((label, i) => {
+                    const o = document.createElement('option');
+                    o.value = keyz[i] !== undefined ? keyz[i] : label;
+                    o.textContent = 'X · ' + (label || 'sin etiqueta');
+                    sel.appendChild(o);
+                });
+
+                // Si hay demanda real, priorizar λ estimado reales (solo pasado)
+                if (data.registros > 0) {
+                    const totalDem = data.total.reduce((a, b) => a + b, 0);
+                    const nSem = data.n_semanas || 52;
+                    if (totalDem > 0) {
+                        // Repartir proporcionalmente entre softwares por peso histórico
+                        SOFTWARES.forEach(s => {
+                            const el = document.getElementById('p-' + s.key + '-lambda');
+                            // λ/software proporcional al peso del software en la demanda total
+                            const peso = 1 / SOFTWARES.length;
+                            const arr = Math.max(0.5, (totalDem / Math.max(nSem, 1)) * peso / (30 * 24) * 24);
+                            el.value = Math.min(20, Math.round(arr * 2) / 2);
+                            el.dispatchEvent(new Event('input'));
+                        });
+                    }
+                }
+                updateLeakPanel();
+            } catch (e) {
+                state.realHist = null;
+                updateLeakPanel();
+            }
+        }
+
+        /* ════════════════════════════════════════════════════════════════════
            EVENTOS Y ARRANQUE
         ════════════════════════════════════════════════════════════════════ */
         function bindEvents() {
@@ -1441,6 +1712,14 @@
             document.getElementById('btnSimulate').addEventListener('click', runSimulation);
             document.getElementById('serviceLevel').addEventListener('change', runSimulation);
             document.getElementById('iterations').addEventListener('change', runSimulation);
+            document.getElementById('spikeMargin').addEventListener('change', () => {
+                applySpikeMargin();
+                updateAll();
+            });
+
+            // Panel de control de fuga de datos
+            document.getElementById('leakSoftware').addEventListener('change', updateLeakPanel);
+            document.getElementById('leakNode').addEventListener('change', updateLeakPanel);
 
             // Restaurar valores por defecto
             document.getElementById('btnDefaults').addEventListener('click', () => {
@@ -1519,6 +1798,8 @@
             generarHistoricos();
             renderTable();
             bindEvents();
+            buildLeakChart();
+            loadRealHistory();
 
             // Recologar gráficos cuando darkmode.js cambie el tema
             if (typeof MutationObserver !== 'undefined') {

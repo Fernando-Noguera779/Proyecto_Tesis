@@ -17,6 +17,17 @@ CREATE TABLE IF NOT EXISTS usuarios (
     foto_perfil CHARACTER VARYING(255)
 );
 
+-- --- Tabla: historial_solicitudes ---
+CREATE TABLE IF NOT EXISTS historial_solicitudes (
+    id_historial SERIAL PRIMARY KEY,
+    id_solicitud INTEGER NOT NULL,
+    fecha TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    estado_anterior CHARACTER VARYING(50),
+    estado_nuevo CHARACTER VARYING(50) NOT NULL,
+    id_usuario INTEGER,
+    observacion TEXT
+);
+
 -- --- Tabla: solicitudes_aprobadas ---
 CREATE TABLE IF NOT EXISTS solicitudes_aprobadas (
     id_solicitud_aprobada SERIAL NOT NULL,

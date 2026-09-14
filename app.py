@@ -6,6 +6,8 @@ import re
 import io
 import csv
 import math
+import json
+import time
 from fpdf import FPDF
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
@@ -25,6 +27,11 @@ import traceback
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from itsdangerous import URLSafeTimedSerializer
+# ── API REST SLURM (HMAC) ─────────────────────────────────────────────
+import hmac
+import hashlib
+import secrets
+from functools import wraps
 
 # Datos reales del clúster desde slurm_acct_db.sql (Slurm Accounting)
 import slurm_data
@@ -77,6 +84,14 @@ SMTP_PORT = 587
 SMTP_USERNAME = 'fernandogustavonogueratorres@gmail.com'
 SMTP_PASSWORD = 'pabqjvymaeqnvhkv'
 SMTP_FROM = 'CLUSTER NIDTEC <fernandogustavonogueratorres@gmail.com>'
+
+# ── API REST SLURM: firma HMAC ────────────────────────────────────────
+# La clave se puede definir por variable de entorno (recomendado en
+# producción) o bien rota desde /configuracion (se guarda en Configuracion).
+SLURM_HMAC_SECRET_ENV = os.environ.get('SLURM_HMAC_SECRET')  # puede ser None
+SLURM_MAX_SKEW_SECONDS = 300   # ventana anti-replay (5 min)
+_slurm_used_nonces = {}        # nonce -> timestamp (limpieza perezosa)
+_slurm_nonces_lock = threading.Lock()
 
 # ── Serializador para tokens de recuperación ─────────────────────────
 serializer = URLSafeTimedSerializer(app.secret_key, salt='password-reset')
@@ -152,6 +167,27 @@ class Solicitud(db.Model):
         self.detalles_mv = detalles_mv
         self.autorizado_por = autorizado_por
 
+class HistorialSolicitud(db.Model):
+    __tablename__ = 'historial_solicitudes'
+    id_historial = db.Column(db.Integer, primary_key=True)
+    id_solicitud = db.Column(db.Integer, db.ForeignKey('solicitudes.id_solicitud'), nullable=False)
+    fecha = db.Column(db.DateTime, default=datetime.now)
+    estado_anterior = db.Column(db.String(50))
+    estado_nuevo = db.Column(db.String(50), nullable=False)
+    id_usuario = db.Column(db.Integer, db.ForeignKey('usuarios.id_usuario'))
+    observacion = db.Column(db.Text)
+
+    solicitud = db.relationship('Solicitud', backref=db.backref('historial',
+                                order_by='HistorialSolicitud.fecha.desc()'))
+    usuario = db.relationship('Usuario', foreign_keys=[id_usuario])
+
+    def __init__(self, id_solicitud, estado_anterior, estado_nuevo, id_usuario=None, observacion=None):
+        self.id_solicitud = id_solicitud
+        self.estado_anterior = estado_anterior
+        self.estado_nuevo = estado_nuevo
+        self.id_usuario = id_usuario
+        self.observacion = observacion
+
 class SolicitudAprobada(db.Model):
     __tablename__ = 'solicitudes_aprobadas'
     id_solicitud_aprobada = db.Column(db.Integer, primary_key=True)
@@ -160,8 +196,6 @@ class SolicitudAprobada(db.Model):
     resolucion_numero = db.Column(db.String(50), nullable=True)
     estado_aprobacion = db.Column(db.String(50), default='ACTIVO')
      
-    # ---- AGREGAR ESTA RELACIÓN ----
-    # Nos permite hacer: aprobacion.solicitud para ir a la solicitud madre
     solicitud = db.relationship('Solicitud', backref=db.backref('aprobacion', uselist=False))
 
 class Proyecto(db.Model):
@@ -170,12 +204,10 @@ class Proyecto(db.Model):
     id_solicitud_aprobada = db.Column(db.Integer, db.ForeignKey('solicitudes_aprobadas.id_solicitud_aprobada'))
     id_administrador_autorizante = db.Column(db.Integer, db.ForeignKey('usuarios.id_usuario'))
     usuario_sistema_creado = db.Column(db.String(50), nullable=True)
-    acceso_nodos_fisicos = db.Column(db.Boolean, default=False)  # Verifica el nombre exacto en tu SQL
+    acceso_nodos_fisicos = db.Column(db.Boolean, default=False)
     requiere_maquina_virtual = db.Column(db.Boolean, default=False)
     observaciones = db.Column(db.Text, nullable=True)
 
-    # ---- AGREGAR ESTA RELACIÓN ----
-    # Nos permite hacer: p.solicitud_aprobada para ir a la tabla del medio
     solicitud_aprobada = db.relationship('SolicitudAprobada', backref=db.backref('proyecto', uselist=False))
 
 class Notificacion(db.Model):
@@ -220,11 +252,183 @@ class Configuracion(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     nombre_producto = db.Column(db.String(255), nullable=False, default='FNOGUERA CLUSTER')
     logo = db.Column(db.String(255), nullable=False, default='logo-FNC.png')
+    slurm_hmac_secret = db.Column(db.String(255), nullable=True)
     actualizada = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now)
 
     def __init__(self, nombre_producto='FNOGUERA CLUSTER', logo='logo-FNC.png'):
         self.nombre_producto = nombre_producto
         self.logo = logo
+
+class SlurmSnapshot(db.Model):
+    """Snapshot completo enviado por el clúster vía POST /api/slurm/push.
+
+    Cada fila guarda el payload JSON íntegro tal como llegó. La UI lee
+    siempre el más reciente (ORDER BY timestamp DESC LIMIT 1). Si el
+    clúster deja de reportar, la UI sigue mostrando el último conocido
+    y el banner de frescura avisa que está desactualizado.
+    """
+    __tablename__ = 'slurm_snapshots'
+    id = db.Column(db.Integer, primary_key=True)
+    cluster = db.Column(db.String(64), nullable=False, index=True, default='nidtec')
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+    payload = db.Column(db.JSON, nullable=False)
+    ip_origen = db.Column(db.String(64))
+    bytes_recibidos = db.Column(db.Integer, default=0)
+
+    def __init__(self, cluster, payload, ip_origen=None, bytes_recibidos=0):
+        self.cluster = cluster
+        self.payload = payload
+        self.ip_origen = ip_origen
+        self.bytes_recibidos = bytes_recibidos
+
+# ═══════════════════════════════════════════════════════════════════════
+#   API REST SLURM — Autenticación por firma HMAC-SHA256
+# ═══════════════════════════════════════════════════════════════════════
+#
+# El clúster envía:  POST /api/slurm/push
+#   Headers:
+#     X-Signature : HMAC-SHA256(secret, f"{timestamp}.{nonce}." + body_raw)
+#     X-Timestamp : epoch en segundos
+#     X-Nonce     : 32+ chars hex, único por request
+#   Body: JSON con el snapshot (ver push_to_web.py en el clúster)
+
+def _get_slurm_secret():
+    """Prioridad: variable de entorno > BD (rotada desde UI) > None."""
+    if SLURM_HMAC_SECRET_ENV:
+        return SLURM_HMAC_SECRET_ENV.encode()
+    try:
+        cfg = get_configuracion()
+        if cfg and cfg.slurm_hmac_secret:
+            return cfg.slurm_hmac_secret.encode()
+    except Exception:
+        pass
+    return None
+
+
+def _cleanup_nonces():
+    """Borra nonces con timestamp fuera de la ventana."""
+    ahora = time.time()
+    with _slurm_nonces_lock:
+        viejos = [n for n, t in _slurm_used_nonces.items()
+                  if ahora - t > SLURM_MAX_SKEW_SECONDS]
+        for n in viejos:
+            del _slurm_used_nonces[n]
+
+
+def verify_hmac(f):
+    """Decorador: valida firma HMAC-SHA256 de un request entrante."""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        secret = _get_slurm_secret()
+        if not secret:
+            return jsonify({
+                'error': 'API REST SLURM no inicializada',
+                'detalle': 'Ni SLURM_HMAC_SECRET (env) ni Configuracion.slurm_hmac_secret están definidos. '
+                           'Rote la clave desde /configuracion o exporte la variable de entorno.'
+            }), 503
+
+        sig   = request.headers.get('X-Signature', '').strip()
+        ts    = request.headers.get('X-Timestamp', '').strip()
+        nonce = request.headers.get('X-Nonce', '').strip()
+
+        if not (sig and ts and nonce):
+            return jsonify({'error': 'Headers faltantes: X-Signature, X-Timestamp, X-Nonce'}), 401
+
+        try:
+            ts_int = int(ts)
+        except ValueError:
+            return jsonify({'error': 'X-Timestamp inválido (debe ser epoch)'}), 401
+
+        ahora = time.time()
+        if abs(ahora - ts_int) > SLURM_MAX_SKEW_SECONDS:
+            return jsonify({
+                'error': 'Timestamp fuera de ventana',
+                'skew_segundos': int(abs(ahora - ts_int)),
+                'max_permitido': SLURM_MAX_SKEW_SECONDS
+            }), 401
+
+        _cleanup_nonces()
+        with _slurm_nonces_lock:
+            if nonce in _slurm_used_nonces:
+                return jsonify({'error': 'Nonce ya utilizado (replay)'}), 401
+
+        body_raw = request.get_data()
+        mensaje = f"{ts}.{nonce}.".encode() + body_raw
+        esperado = hmac.new(secret, mensaje, hashlib.sha256).hexdigest()
+
+        if not hmac.compare_digest(esperado, sig):
+            return jsonify({'error': 'Firma HMAC inválida'}), 401
+
+        with _slurm_nonces_lock:
+            _slurm_used_nonces[nonce] = ts_int
+
+        return f(*args, **kwargs)
+    return wrapper
+
+
+def get_slurm_status():
+    """Estado del último snapshot recibido."""
+    try:
+        ultimo = SlurmSnapshot.query.order_by(SlurmSnapshot.timestamp.desc()).first()
+        total = SlurmSnapshot.query.count()
+    except Exception:
+        return {
+            'last_push': None, 'ip_origen': None, 'cluster': None,
+            'total_recibidos': 0, 'segundos_desde_ultimo_push': None,
+        }
+    if not ultimo:
+        return {
+            'last_push': None, 'ip_origen': None, 'cluster': None,
+            'total_recibidos': total, 'segundos_desde_ultimo_push': None,
+        }
+    delta = datetime.utcnow() - ultimo.timestamp
+    return {
+        'last_push': ultimo.timestamp,
+        'ip_origen': ultimo.ip_origen,
+        'cluster': ultimo.cluster,
+        'total_recibidos': total,
+        'segundos_desde_ultimo_push': int(delta.total_seconds()),
+    }
+
+
+def get_latest_slurm_data():
+    """Devuelve (overview, breakdown, monthly) desde el snapshot más reciente.
+    Si no hay, cae al módulo estático slurm_data.
+    """
+    try:
+        ultimo = SlurmSnapshot.query.order_by(SlurmSnapshot.timestamp.desc()).first()
+    except Exception:
+        ultimo = None
+
+    if not ultimo or not ultimo.payload:
+        try:
+            return (slurm_data.overview(),
+                    slurm_data.job_breakdown(),
+                    slurm_data.monthly_usage())
+        except Exception:
+            return {}, {'nodes': [], 'users': [], 'software': [], 'totals': {}}, []
+
+    d = ultimo.payload.get('data', {})
+    overview = d.get('overview', {}) or {}
+    breakdown = {
+        'nodes': d.get('nodes', []) or [],
+        'users': d.get('users', []) or [],
+        'software': d.get('software', []) or [],
+        'totals': overview,
+    }
+    monthly = d.get('monthly', []) or []
+    return overview, breakdown, monthly
+
+
+def registrar_historial(id_solicitud, estado_anterior, estado_nuevo, id_usuario=None, observacion=None):
+    """Agrega una entrada al historial de la solicitud (se guarda con el commit de la operación)."""
+    db.session.add(HistorialSolicitud(
+        id_solicitud=id_solicitud,
+        estado_anterior=estado_anterior,
+        estado_nuevo=estado_nuevo,
+        id_usuario=id_usuario,
+        observacion=observacion
+    ))
 
 def get_configuracion():
     """Devuelve la fila única de configuración, creándola con valores por defecto si no existe."""
@@ -247,13 +451,12 @@ def inject_configuracion():
 # ── Before request: verificar expiración de sesión ──────────────────
 @app.before_request
 def verificar_sesion_expirada():
-    if 'user_id' in session and request.endpoint not in ('login', 'index', 'registro', 'recuperar_password', 'reset_password', 'extender_sesion', 'tiempo_sesion', 'static'):
+    if 'user_id' in session and request.endpoint not in ('login', 'index', 'registro', 'recuperar_password', 'reset_password', 'extender_sesion', 'tiempo_sesion', 'static', 'api_slurm_push'):
         expira = session.get('session_expires_at')
         if expira and datetime.now().timestamp() > expira:
             session.clear()
             flash('Tu sesión ha expirado por inactividad. Inicia sesión nuevamente.', 'warning')
             return redirect(url_for('index'))
-    # Pasar el tiempo restante a todas las plantillas protegidas
     if 'user_id' in session:
         expira = session.get('session_expires_at')
         if expira:
@@ -279,7 +482,6 @@ def index():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        # 1. Validar Captcha Matemático
         try:
             user_answer = int(request.form.get('captcha_answer', 0))
         except ValueError:
@@ -291,16 +493,12 @@ def login():
             flash('Captcha incorrecto. Por favor, resuelva la suma.', 'danger')
             return redirect(url_for('login'))
 
-        # 2. Lógica de Autenticación Real usando SQLAlchemy y Bcrypt
         correo = request.form.get('correo')
         password = request.form.get('password')
 
-        # Buscamos al usuario en la base de datos de PostgreSQL
         usuario = Usuario.query.filter_by(correo_electronico=correo).first()
 
-        # Verificamos si existe y si el hash de la contraseña coincide
         if usuario and bcrypt.check_password_hash(usuario.password_hash, password):
-            # Guardamos los datos críticos en la sesión de Flask
             session.permanent = True
             session['user_id'] = usuario.id_usuario
             session['user_name'] = usuario.nombre_apellido
@@ -308,10 +506,8 @@ def login():
             timeout_min = get_session_timeout_minutes(usuario.es_administrador)
             session['session_expires_at'] = (datetime.now() + timedelta(minutes=timeout_min)).timestamp()
 
-            # Limpiamos el captcha usado de la sesión
             session.pop('captcha_result', None)
 
-            # Enviar correo de bienvenida
             cuerpo_bienvenida = f"""
             <html><body style="font-family:Arial,sans-serif;padding:20px">
                 <h2 style="color:#1a3668;">¡Bienvenido a FNCLust System!</h2>
@@ -333,7 +529,6 @@ def login():
             flash(f'¡Bienvenido de vuelta, {usuario.nombre_apellido}!', 'success')
             return redirect(url_for('dashboard'))
         else:
-            # Si las credenciales fallan, generamos números nuevos para evitar ataques de fuerza bruta
             flash('Correo electrónico o contraseña incorrectos.', 'danger')
 
             num1 = random.randint(1, 9)
@@ -341,7 +536,6 @@ def login():
             session['captcha_result'] = num1 + num2
             return render_template('login.html', num1=num1, num2=num2)
 
-    # Flujo normal GET (Cuando cargan la página de login por primera vez)
     num1 = random.randint(1, 9)
     num2 = random.randint(1, 9)
     session['captcha_result'] = num1 + num2
@@ -420,7 +614,6 @@ def registro():
         password = request.form.get('password')
         es_admin = True if request.form.get('es_admin') else False
         
-        # Verificar si el correo ya existe
         if Usuario.query.filter_by(correo_electronico=correo).first():
             flash('El correo ya está registrado', 'danger')
             return redirect(url_for('registro'))
@@ -435,7 +628,6 @@ def registro():
         db.session.add(nuevo_usuario)
         db.session.commit()
         
-        # Enviar correo de bienvenida al registrarse
         cuerpo_bienvenida = f"""
             <html><body style="font-family:Arial,sans-serif;padding:20px">
                 <h2 style="color:#1a3668;">¡Bienvenido a FNClust System!</h2>
@@ -465,7 +657,6 @@ def dashboard():
     user_id = session.get('user_id')
     is_admin = session.get('is_admin')
     
-    # Obtener solicitudes reales de la base de datos y convertirlas a diccionarios
     if is_admin:
         db_solicitudes_raw = Solicitud.query.order_by(Solicitud.id_solicitud.desc()).all()
     else:
@@ -473,7 +664,6 @@ def dashboard():
     
     db_solicitudes = []
     for s in db_solicitudes_raw:
-        # Lógica de estado FINALIZADO basado en la fecha
         estado_mostrar = s.estado
         if s.estado == 'ACEPTADA' and s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < datetime.now().date():
             estado_mostrar = 'FINALIZADO'
@@ -502,17 +692,24 @@ def dashboard():
                 'nombre_apellido': s.usuario.nombre_apellido,
                 'correo_electronico': s.usuario.correo_electronico,
                 'es_administrador': s.usuario.es_administrador
-            } if s.usuario else None
+            } if s.usuario else None,
+            'historial': [
+                {
+                    'fecha': h.fecha,
+                    'estado_anterior': h.estado_anterior,
+                    'estado_nuevo': h.estado_nuevo,
+                    'usuario': h.usuario.nombre_apellido if h.usuario else '—',
+                    'observacion': h.observacion,
+                }
+                for h in (s.historial or [])
+            ]
         })
     
-    # Notificaciones unread count
     unread_count = Notificacion.query.filter_by(id_usuario_destino=user_id, leida=False).count()
     unread_notifs = Notificacion.query.filter_by(id_usuario_destino=user_id, leida=False).order_by(Notificacion.fecha.desc()).limit(5).all()
     
-    # Usuario actual para el sidebar
     user = db.session.get(Usuario, user_id)
 
-    # Noticias para la columna lateral (Próximos 7 días)
     fecha_limite = (datetime.now() + timedelta(days=7)).date()
     noticias_sidebar = Noticia.query.filter(Noticia.fecha_evento <= fecha_limite, Noticia.fecha_evento >= datetime.now().date()).order_by(Noticia.fecha_evento.asc()).all()
 
@@ -546,6 +743,11 @@ def nueva_solicitud():
     
     if request.method == 'POST':
         try:
+            fecha_inicio = datetime.strptime(request.form.get('fecha_inicio'), '%Y-%m-%d').date()
+            fecha_fin = datetime.strptime(request.form.get('fecha_fin'), '%Y-%m-%d').date()
+            if fecha_fin < fecha_inicio:
+                flash('Error: la fecha de finalización estimada no puede ser anterior a la fecha de inicio', 'danger')
+                return redirect(url_for('solicitud'))
             nueva = Solicitud(
                 id_usuario_solicitante=session['user_id'],
                 facultad=request.form.get('facultad'),
@@ -554,8 +756,8 @@ def nueva_solicitud():
                 asignatura_modulo=request.form.get('asignatura'),
                 profesor_tutor=request.form.get('tutor'),
                 software_requerido=request.form.get('software'),
-                fecha_inicio=datetime.strptime(request.form.get('fecha_inicio'), '%Y-%m-%d').date(),
-                fecha_finalizacion_estimada=datetime.strptime(request.form.get('fecha_fin'), '%Y-%m-%d').date(),
+                fecha_inicio=fecha_inicio,
+                fecha_finalizacion_estimada=fecha_fin,
                 observaciones=request.form.get('observaciones'),
                 fecha_solicitud=datetime.strptime(request.form.get('fecha_solicitud'), '%Y-%m-%d').date() if session.get('is_admin') and request.form.get('fecha_solicitud') else datetime.now().date(),
                 nombre_solicitante=request.form.get('nombre_solicitante'),
@@ -570,7 +772,14 @@ def nueva_solicitud():
             db.session.add(nueva)
             db.session.commit()
 
-            # Notificar a los administradores (solo in-app)
+            registrar_historial(
+                id_solicitud=nueva.id_solicitud,
+                estado_anterior=None,
+                estado_nuevo='PENDIENTE',
+                id_usuario=session.get('user_id'),
+                observacion='Solicitud creada'
+            )
+
             admins = Usuario.query.filter_by(es_administrador=True).all()
             for admin in admins:
                 notif = Notificacion(
@@ -580,7 +789,6 @@ def nueva_solicitud():
                 )
                 db.session.add(notif)
 
-            # Enviar correo de confirmación al solicitante
             asunto = f"Solicitud #{nueva.id_solicitud} recibida: {nueva.nombre_proyecto}"
             cuerpo = f"""
             <html><body style="font-family:Arial,sans-serif;padding:20px">
@@ -609,7 +817,6 @@ def nueva_solicitud():
     user_id = session.get('user_id')
     unread_count, unread_notifs = get_unread_notifications(user_id)
 
-    # Listados existentes para autocompletar Facultad / Carrera (distintos de solicitudes previas)
     facultades = sorted({r[0] for r in db.session.query(Solicitud.facultad).distinct().all() if r[0]},
                         key=lambda x: x.lower())
     carreras = sorted({r[0] for r in db.session.query(Solicitud.carrera).distinct().all() if r[0]},
@@ -631,7 +838,7 @@ def aceptar_solicitud(id):
     solicitud = Solicitud.query.get_or_404(id)
     
     try:
-        # 1. Actualizar la solicitud madre
+        estado_anterior = solicitud.estado
         solicitud.estado = 'ACEPTADA'
         solicitud.usuario_creado = True if request.form.get('usuario_creado') else False
         solicitud.acceso_nodos = True if request.form.get('acceso_nodos') else False
@@ -639,8 +846,6 @@ def aceptar_solicitud(id):
         solicitud.detalles_mv = request.form.get('detalles_mv')
         solicitud.autorizado_por = request.form.get('autorizado_por') or session.get('user_name')
 
-        # 2. Crear el registro en solicitudes_aprobadas
-        # Generamos un número de resolución ficticio o secuencial para la auditoría
         num_resolucion = f"RES-{datetime.now().year}-{solicitud.id_solicitud:03d}"
         
         aprobacion = SolicitudAprobada(
@@ -650,20 +855,18 @@ def aceptar_solicitud(id):
             estado_aprobacion='PROCESADA'
         )
         db.session.add(aprobacion)
-        db.session.flush() # Esto genera el id_solicitud_aprobada sin cerrar la transacción
+        db.session.flush()
 
-        # 3. Crear el proyecto formal amarrado a la aprobación
         nuevo_proyecto = Proyecto(
             id_solicitud_aprobada=aprobacion.id_solicitud_aprobada,
             id_administrador_autorizante=session.get('user_id'),
-            usuario_sistema_creado=f"usr_{solicitud.id_solicitud}", # Nombre de usuario para el cluster
+            usuario_sistema_creado=f"usr_{solicitud.id_solicitud}",
             acceso_nodos_fisicos=solicitud.acceso_nodos,
             requiere_maquina_virtual=solicitud.maquina_virtual,
             observaciones=solicitud.observaciones
         )
         db.session.add(nuevo_proyecto)
 
-        # 4. Crear la notificación para el alumno/investigador (in-app + email)
         notif = Notificacion(
             id_usuario_destino=solicitud.id_usuario_solicitante,
             mensaje=f"Tu solicitud para '{solicitud.nombre_proyecto}' ha sido ACEPTADA y se ha creado el proyecto.",
@@ -682,7 +885,14 @@ def aceptar_solicitud(id):
             </body></html>"""
             enviar_correo(usuario_sol.correo_electronico, f'Solicitud ACEPTADA - {solicitud.nombre_proyecto}', cuerpo)
 
-        # Guardamos todo en la base de datos de forma atómica
+        registrar_historial(
+            id_solicitud=solicitud.id_solicitud,
+            estado_anterior=estado_anterior,
+            estado_nuevo='ACEPTADA',
+            id_usuario=session.get('user_id'),
+            observacion='Solicitud aprobada'
+        )
+
         db.session.commit()
         flash(f'Solicitud #{id} aceptada. Registros creados en solicitudes_aprobadas y proyectos.', 'success')
 
@@ -699,10 +909,18 @@ def rechazar_solicitud(id):
         return redirect(url_for('index'))
     
     solicitud = Solicitud.query.get_or_404(id)
+    estado_anterior = solicitud.estado
     solicitud.estado = 'RECHAZADA'
     db.session.commit()
 
-    # Notificar al usuario (in-app + email)
+    registrar_historial(
+        id_solicitud=solicitud.id_solicitud,
+        estado_anterior=estado_anterior,
+        estado_nuevo='RECHAZADA',
+        id_usuario=session.get('user_id'),
+        observacion='Solicitud rechazada'
+    )
+
     notif = Notificacion(
         id_usuario_destino=solicitud.id_usuario_solicitante,
         mensaje=f"Tu solicitud para '{solicitud.nombre_proyecto}' ha sido RECHAZADA.",
@@ -731,14 +949,13 @@ def borrar_solicitud(id):
         return redirect(url_for('index'))
     
     solicitud = Solicitud.query.get_or_404(id)
-    # Admin puede borrar cualquiera; usuario solo la suya si está PENDIENTE
     is_admin = session.get('is_admin', False)
     is_owner = solicitud.id_usuario_solicitante == session['user_id']
     if not is_admin and not (is_owner and solicitud.estado == 'PENDIENTE'):
         flash('No tiene permisos para eliminar esta solicitud', 'danger')
         return redirect(url_for('dashboard'))
 
-    # Eliminar registros relacionados antes de borrar la solicitud
+    HistorialSolicitud.query.filter_by(id_solicitud=solicitud.id_solicitud).delete()
     aprobacion = SolicitudAprobada.query.filter_by(id_solicitud_origen=solicitud.id_solicitud).first()
     if aprobacion:
         Proyecto.query.filter_by(id_solicitud_aprobada=aprobacion.id_solicitud_aprobada).delete()
@@ -775,6 +992,18 @@ def editar_solicitud(id):
             solicitud.fecha_inicio = datetime.strptime(fecha_inicio_str, '%Y-%m-%d').date()
         if fecha_fin_str:
             solicitud.fecha_finalizacion_estimada = datetime.strptime(fecha_fin_str, '%Y-%m-%d').date()
+        if solicitud.fecha_finalizacion_estimada and solicitud.fecha_inicio and \
+                solicitud.fecha_finalizacion_estimada < solicitud.fecha_inicio:
+            db.session.rollback()
+            flash('Error: la fecha de finalización estimada no puede ser anterior a la fecha de inicio', 'danger')
+            return redirect(url_for('dashboard'))
+        registrar_historial(
+            id_solicitud=solicitud.id_solicitud,
+            estado_anterior=solicitud.estado,
+            estado_nuevo=solicitud.estado,
+            id_usuario=session.get('user_id'),
+            observacion='Solicitud editada'
+        )
         db.session.commit()
         flash(f'Solicitud #{id} actualizada correctamente', 'success')
     except Exception as e:
@@ -837,9 +1066,6 @@ def analisis_predictivo():
         flash('Acceso restringido a administradores.', 'danger')
         return redirect(url_for('dashboard'))
 
-    # ── Datos REALES del clúster (Slurm Accounting) ──────────────────
-    # sustituyen las proyecciones simuladas: catálogo real de software con
-    # λ/duración/α calibrados, serie semanal real, jobs reales y uso mensual.
     try:
         sw_config = slurm_data.software_stats(top=8)
         weekly = slurm_data.weekly_usage(52)
@@ -860,7 +1086,6 @@ def analisis_predictivo():
         elif s.estado == 'PENDIENTE' and (_gpu_score(s.software_requerido, s.detalles_mv) >= 4 or s.acceso_nodos):
             pendientes.append(s)
 
-    # ── Ocupante actual de C4 (el exclusivo, uso intensivo) ──
     ocupando_hoy = [s for s in gpu_activas if s.fecha_inicio and s.fecha_finalizacion_estimada
                     and s.fecha_inicio <= hoy <= s.fecha_finalizacion_estimada]
     c4_ocupante = max(ocupando_hoy, key=lambda s: s.fecha_finalizacion_estimada) if ocupando_hoy else None
@@ -888,7 +1113,6 @@ def analisis_predictivo():
             'confianza': 0,
         }
 
-    # ── Proyección de saturación a 14 días ──
     labels, valores = [], []
     pico = (None, 0)
     for i in range(14):
@@ -906,7 +1130,6 @@ def analisis_predictivo():
     saturacion_pct = int(gpus_ocupadas / total_gpus * 100)
     nivel = 'ALTO' if saturacion_pct >= 75 else ('MEDIO' if saturacion_pct >= 40 else 'BAJO')
 
-    # ── Ranking de demanda: quién intentará acaparar C4 ──
     candidatos = []
     for s in todas:
         score = _gpu_score(s.software_requerido, s.detalles_mv)
@@ -924,7 +1147,6 @@ def analisis_predictivo():
     candidatos.sort(key=lambda x: x['score'], reverse=True)
     demanda = candidatos[:6]
 
-    # ── Cola de trabajos (estilo sacct) ──
     cola = []
     for s in gpu_activas:
         duracion = (s.fecha_finalizacion_estimada - s.fecha_inicio).days if s.fecha_inicio and s.fecha_finalizacion_estimada else 0
@@ -956,7 +1178,6 @@ def analisis_predictivo():
         })
     cola.sort(key=lambda x: (0 if x['estado'] == 'RUNNING' else 1, -x['prioridad']))
 
-    # ── Fair-share por usuario ──
     from collections import Counter
     por_usuario = Counter()
     for s in gpu_activas + pendientes:
@@ -1014,10 +1235,9 @@ def analisis_predictivo():
 
 @app.route('/analisis_predictivo/historial')
 def analisis_predictivo_historial():
-    """Devuelve la serie histórica REAL del clúster (Slurm Accounting) desde
-    cluster_job_table: por tipo de software, por nodo C1-C4 y el total, en
-    ventanas semanales. Se usa como entrada del módulo de predicción para el
-    control de fuga de datos (backtesting)."""
+    """Devuelve la serie histórica para el backtesting.
+    Preferimos snapshot REST; si no, fallback a slurm_data estático.
+    """
     if 'user_id' not in session:
         return jsonify({'error': 'no-autenticado'}), 401
     user = db.session.get(Usuario, session['user_id'])
@@ -1025,11 +1245,26 @@ def analisis_predictivo_historial():
         return jsonify({'error': 'no-autorizado'}), 403
 
     try:
+        ultimo = SlurmSnapshot.query.order_by(SlurmSnapshot.timestamp.desc()).first()
+        if ultimo and ultimo.payload:
+            wu = ultimo.payload.get('data', {}).get('weekly_usage')
+            if isinstance(wu, dict) and 'total' in wu:
+                resultado = wu
+                delta = int((datetime.utcnow() - ultimo.timestamp).total_seconds())
+                resultado['meta'] = {
+                    'segundos': delta,
+                    'stale': delta > 3600,
+                    'fresh': delta < 600,
+                    'ip_origen': ultimo.ip_origen,
+                }
+                return jsonify(resultado)
         resultado = slurm_data.weekly_usage(52)
+        resultado['meta'] = {'segundos': None, 'stale': False, 'fresh': False}
     except Exception:
         resultado = {'fechas': [], 'n_semanas': 0, 'por_nodo': {},
                      'total': [], 'software': {}, 'software_visto': [],
-                     'software_keys': [], 'registros': 0}
+                     'software_keys': [], 'registros': 0,
+                     'meta': {'segundos': None, 'stale': False, 'fresh': False}}
     return jsonify(resultado)
 
 
@@ -1073,7 +1308,6 @@ def solicitud_pdf(id):
     
     s = Solicitud.query.get_or_404(id)
     
-    # Verificar que el usuario tenga acceso a esta solicitud
     if not session.get('is_admin') and s.id_usuario_solicitante != session.get('user_id'):
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('dashboard'))
@@ -1082,14 +1316,12 @@ def solicitud_pdf(id):
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=18)
     
-    # Colores institucionales
     azul = (26, 54, 104)
     azul_claro = (41, 76, 138)
     gris = (120, 130, 150)
     gris_claro = (235, 238, 242)
     negro = (30, 41, 59)
     
-    # Encabezado compacto
     logo_path = os.path.join(app.root_path, 'static', 'img', 'logo-FNC.png')
     pdf.set_fill_color(*azul)
     pdf.rect(0, 0, 210, 28, 'F')
@@ -1105,7 +1337,6 @@ def solicitud_pdf(id):
     pdf.set_xy(10, 21)
     pdf.cell(0, 5, 'Facultad Politecnica - Universidad Nacional de Asuncion', align='C')
     
-    # Título del documento
     pdf.ln(32)
     pdf.set_text_color(*azul)
     pdf.set_font('Helvetica', 'B', 13)
@@ -1116,7 +1347,6 @@ def solicitud_pdf(id):
     pdf.line(50, pdf.get_y(), 160, pdf.get_y())
     pdf.ln(8)
     
-    # Información principal en dos columnas visuales
     def put_row(label, value, bold=True):
         pdf.set_font('Helvetica', 'B', 9)
         pdf.set_text_color(*gris)
@@ -1126,7 +1356,6 @@ def solicitud_pdf(id):
         pdf.cell(0, 6, str(value or 'N/A'), border=0)
         pdf.ln(6)
     
-    # Primera sección: datos del solicitante
     pdf.set_font('Helvetica', 'B', 9)
     pdf.set_text_color(*azul)
     pdf.cell(0, 6, 'DATOS DEL SOLICITANTE', border=0)
@@ -1165,7 +1394,6 @@ def solicitud_pdf(id):
     pdf.rect(10, pdf.get_y(), 190, 0.5, 'F')
     pdf.ln(3)
     
-    # Software requerido
     pdf.set_font('Helvetica', 'B', 9)
     pdf.set_text_color(*gris)
     pdf.cell(0, 5, 'Software:')
@@ -1175,7 +1403,6 @@ def solicitud_pdf(id):
     pdf.multi_cell(0, 4.5, s.software_requerido or 'N/A')
     pdf.ln(2)
     
-    # Observaciones
     pdf.set_font('Helvetica', 'B', 9)
     pdf.set_text_color(*gris)
     pdf.cell(0, 5, 'Observaciones:')
@@ -1184,7 +1411,6 @@ def solicitud_pdf(id):
     pdf.set_text_color(*negro)
     pdf.multi_cell(0, 4.5, s.observaciones or 'Sin observaciones')
     
-    # Información de autorización (si aceptada)
     if s.estado == 'ACEPTADA':
         pdf.ln(3)
         pdf.set_font('Helvetica', 'B', 9)
@@ -1208,7 +1434,6 @@ def solicitud_pdf(id):
             pdf.set_text_color(*negro)
             pdf.multi_cell(0, 4.5, s.detalles_mv)
     
-    # Footer
     pdf.ln(5)
     pdf.set_draw_color(*gris)
     pdf.set_line_width(0.2)
@@ -1218,11 +1443,9 @@ def solicitud_pdf(id):
     pdf.set_text_color(*gris)
     pdf.cell(0, 4, f'Documento generado el {datetime.now().strftime("%d/%m/%Y %H:%M")} - FNOGUERA CLUSTER NIDTEC', align='C')
     
-    # Generar respuesta
     pdf_output = bytes(pdf.output())
     response = make_response(pdf_output)
     response.headers['Content-Type'] = 'application/pdf'
-    # ?preview=1 → inline (vista previa en el navegador), sin ?preview → attachment (descarga directa)
     is_preview = request.args.get('preview') == '1'
     disposition = 'inline' if is_preview else 'attachment'
     response.headers['Content-Disposition'] = f'{disposition}; filename=solicitud_{s.id_solicitud}.pdf'
@@ -1235,15 +1458,37 @@ def proyectos():
 
     is_admin = session.get('is_admin', False)
 
-    # ── Consumo REAL del clúster (Slurm Accounting) para cruzar con proyectos ──
     try:
-        real_users = slurm_data.user_usage()
-        real_accounts = slurm_data.account_usage()
-        real_overview = slurm_data.overview()
-        real_monthly = slurm_data.monthly_usage()
+        real_overview, breakdown, real_monthly = get_latest_slurm_data()
+        real_accounts = []
+        real_jobs = []
+        try:
+            real_accounts = slurm_data.account_usage()
+            real_jobs = slurm_data.job_queue(limit=60)
+        except Exception:
+            pass
     except Exception:
-        real_users, real_accounts, real_monthly = [], [], []
+        real_users, real_accounts, real_monthly, real_jobs = [], [], [], []
         real_overview = {}
+        breakdown = {'users': [], 'software': [], 'nodes': [], 'totals': {}}
+
+    # Normaliza los usuarios del snapshot/breakdown (claves 'name'/'pct') a la
+    # estructura de user_usage() ('username'/'share_cpu') que espera el template.
+    _users_norm = []
+    for u in (breakdown.get('users') or []):
+        if not isinstance(u, dict):
+            continue
+        _users_norm.append({
+            'username': u.get('username') or u.get('name') or str(u.get('uid', '—')),
+            'uid': u.get('uid', 0),
+            'jobs': u.get('jobs', 0),
+            'gpu_jobs': u.get('gpu_jobs', 0),
+            'cpu_h': u.get('cpu_h', 0.0),
+            'gpu_h': u.get('gpu_h', 0.0),
+            'mem_gb_h': u.get('mem_gb_h', 0.0),
+            'share_cpu': u.get('share_cpu', u.get('pct', 0)),
+        })
+    real_users = _users_norm
 
     cluster_summary = {
         'cpu_h': real_overview.get('cpu_h_total', 0),
@@ -1254,16 +1499,38 @@ def proyectos():
         'month_cpu_h': (real_monthly[-1] if real_monthly else {}).get('cpu_h', 0),
         'month_gpu_h': (real_monthly[-1] if real_monthly else {}).get('gpu_h', 0),
     }
-    # Índice por usuario Unix para asociar cada proyecto al consumo de su investigador
+
+    chart_monthly = {
+        'labels': [m['label'] for m in real_monthly],
+        'cpu_h': [m['cpu_h'] for m in real_monthly],
+        'gpu_h': [m['gpu_h'] for m in real_monthly],
+    }
+    sw = breakdown.get('software', [])[:8]
+    chart_software = {
+        'labels': [s['name'] for s in sw],
+        'cpu_h': [s['cpu_h'] for s in sw],
+        'gpu_h': [s['gpu_h'] for s in sw],
+    }
+    chart_nodes = {
+        'labels': [n['name'] for n in breakdown.get('nodes', [])],
+        'cpu_h': [n['cpu_h'] for n in breakdown.get('nodes', [])],
+        'gpu_h': [n['gpu_h'] for n in breakdown.get('nodes', [])],
+    }
+    part_counts = {}
+    for j in real_jobs:
+        p = j.get('partition', '—')
+        part_counts[p] = part_counts.get(p, 0) + 1
+    chart_partitions = {
+        'labels': list(part_counts.keys()),
+        'jobs': list(part_counts.values()),
+    }
     real_by_user = {u['username']: u for u in real_users}
     tot_cpu_h = sum(u['cpu_h'] for u in real_users) or 1
 
-    # Consulta relacional real usando JOINs
     proyectos_reales = db.session.query(Proyecto).join(SolicitudAprobada).join(Solicitud).all()
     
     db_proyectos = []
     for p in proyectos_reales:
-        # Recuperamos la solicitud original escalando por las relaciones del ORM
         s = p.solicitud_aprobada.solicitud 
         
         estado_mostrar = 'Activo'
@@ -1272,7 +1539,6 @@ def proyectos():
 
         investigador = s.nombre_solicitante or (s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido")
         email = s.correo_solicitante or (s.usuario.correo_electronico if s.usuario else '') or ''
-        # El prefijo del correo del investigador es su usuario Unix en el clúster
         username = email.split('@')[0].strip().lower()
 
         ru = real_by_user.get(username)
@@ -1304,7 +1570,10 @@ def proyectos():
     unread_count, unread_notifs = get_unread_notifications(user_id)
     return render_template('proyectos.html', is_admin=is_admin, proyectos=db_proyectos,
                            cluster=cluster_summary, real_users=real_users,
-                           real_accounts=real_accounts, tot_cpu_h=tot_cpu_h,
+                           real_accounts=real_accounts, real_jobs=real_jobs,
+                           tot_cpu_h=tot_cpu_h, breakdown=breakdown,
+                           chart_monthly=chart_monthly, chart_software=chart_software,
+                           chart_nodes=chart_nodes, chart_partitions=chart_partitions,
                            unread_count=unread_count, unread_notifs=unread_notifs)
 
 @app.route('/recursos')
@@ -1317,23 +1586,19 @@ def recursos():
     user = db.session.get(Usuario, user_id)
     ssh_config = get_user_ssh_config(user.correo_electronico) if user else None
 
-    # ── Datos reales del cluster (Slurm Accounting: slurm_acct_db.sql) ──
     try:
-        overview = slurm_data.overview()
-        nodes_ctx = slurm_data.job_breakdown()['nodes']
-        monthly = slurm_data.monthly_usage()
+        overview, breakdown_live, monthly = get_latest_slurm_data()
+        nodes_ctx = breakdown_live.get('nodes', [])
     except Exception:
         overview, nodes_ctx, monthly = {}, [], []
 
     last = monthly[-1] if monthly else {}
     top_load = max((n['cpu_h'] for n in nodes_ctx), default=1) or 1
 
-    # Totales de capacidad declarada del cluster (núcleo | memoria | GPU)
-    total_cpu = 96        # 4 nodos × 24 núcleos
-    total_ram = 512       # GB agregados
-    total_gpu = 4         # GPU disponibles en el nodo c4
+    total_cpu = 96
+    total_ram = 512
+    total_gpu = 4
 
-    # Carga proporcional histórica (último mes) por nodo
     nodos = []
     for n in nodes_ctx:
         rel = min(int(n['cpu_h'] / top_load * 100), 100)
@@ -1374,14 +1639,12 @@ def recursos():
         'fuente': 'Slurm Accounting',
     }
 
-    # Uso agregado (carga relativa media del último mes por núcleo/GPU)
     if nodos:
         recursos_data['uso_cpu'] = int(sum(n['cpu_uso'] for n in nodos) / len(nodos) / 100 * total_cpu)
         recursos_data['uso_ram'] = int(recursos_data['uso_cpu'] * 0.6)
         if total_gpu and last.get('gpu_h', 0) > 0:
             recursos_data['uso_gpu'] = min(int(last['gpu_h'] / (total_gpu * 24 * 30) * total_gpu), total_gpu)
 
-    # ── Sonda SSH en vivo (si hay credenciales del nodo de login) ─────
     if ssh_config:
         try:
             ssh = paramiko.SSHClient()
@@ -1404,14 +1667,13 @@ def recursos():
                     n['estado'] = 'Activo'
                 recursos_data['fuente'] = 'SSH en vivo'
         except Exception:
-            pass  # Sin credenciales: se mantienen los datos de Slurm Accounting
+            pass
 
-    # Notificaciones sin leer
     unread_count, unread_notifs = get_unread_notifications(user_id)
     
     return render_template('recursos.html', is_admin=is_admin, recursos=recursos_data, unread_count=unread_count, unread_notifs=unread_notifs)
 
-from flask import session, redirect, url_for, abort  # Asegúrate de importar abort si no lo tienes
+from flask import session, redirect, url_for, abort
 
 @app.route('/terminal')
 def terminal():
@@ -1447,7 +1709,7 @@ def actualizar_perfil():
     
     try:
         db.session.commit()
-        session['user_name'] = user.nombre_apellido # Actualizar sesión
+        session['user_name'] = user.nombre_apellido
         flash('Información de perfil actualizada', 'success')
     except:
         db.session.rollback()
@@ -1461,7 +1723,6 @@ def lista_usuarios():
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
 
-    # Obtener usuarios reales de la base de datos y convertirlos a diccionarios
     db_usuarios_raw = Usuario.query.all()
     db_usuarios = []
     for u in db_usuarios_raw:
@@ -1491,7 +1752,6 @@ def promover_usuario(id):
     user.es_administrador = True
     db.session.commit()
     
-    # Si el usuario promovido es el mismo de la sesión, actualizar la sesión
     if user.id_usuario == session.get('user_id'):
         session['is_admin'] = True
     
@@ -1504,7 +1764,6 @@ def degradar_usuario(id):
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
     
-    # Prevenir que el usuario se quite el admin a sí mismo
     if id == session['user_id']:
         flash('No puedes quitarte el rol de administrador a ti mismo', 'warning')
         return redirect(url_for('lista_usuarios'))
@@ -1517,7 +1776,6 @@ def degradar_usuario(id):
     user.es_administrador = False
     db.session.commit()
     
-    # Si el usuario degradado es el mismo de la sesión, actualizar sesión
     if user.id_usuario == session.get('user_id'):
         session['is_admin'] = False
     
@@ -1630,7 +1888,6 @@ def terminal_exec():
     if not command.strip():
         return jsonify({'output': ''})
     
-    # Comandos peligrosos bloqueados
     blocked = ['rm -rf', 'mkfs', 'dd if=', 'shutdown', 'reboot', 'init 0', 'init 6']
     if any(cmd in command.lower() for cmd in blocked):
         return jsonify({'output': 'Comando bloqueado por seguridad\n'})
@@ -1710,7 +1967,9 @@ def configuracion():
     cfg = get_configuracion()
     return render_template('configuracion.html', user=user, is_admin=True,
                            unread_count=unread_count, unread_notifs=unread_notifs,
-                           config=cfg)
+                           config=cfg,
+                           slurm_status=get_slurm_status(),
+                           nueva_clave=session.pop('_nueva_clave_hmac', None))
 
 @app.route('/configuracion/guardar', methods=['POST'])
 def guardar_configuracion():
@@ -1721,12 +1980,10 @@ def guardar_configuracion():
     cfg = get_configuracion()
     logo_dir = os.path.join(app.root_path, 'static', 'img')
 
-    # Actualizar nombre del producto
     nombre = request.form.get('nombre_producto', '').strip()
     if nombre:
         cfg.nombre_producto = nombre
 
-    # Subir/reemplazar logo si se adjuntó una imagen
     if 'logo' in request.files and request.files['logo'].filename:
         file = request.files['logo']
         if file and allowed_file(file.filename):
@@ -1736,7 +1993,6 @@ def guardar_configuracion():
 
             old = cfg.logo
             cfg.logo = filename
-            # Eliminar el logo anterior si fue subido por el sistema (no el original)
             if old and old != 'logo-FNC.png' and old != filename:
                 old_path = os.path.join(logo_dir, old)
                 if os.path.exists(old_path):
@@ -1748,7 +2004,6 @@ def guardar_configuracion():
             flash('Formato de archivo no permitido. Use PNG, JPG o GIF.', 'danger')
             return redirect(url_for('configuracion'))
 
-    # Restaurar el logo por defecto
     if request.form.get('logo_default'):
         old = cfg.logo
         cfg.logo = 'logo-FNC.png'
@@ -1764,6 +2019,96 @@ def guardar_configuracion():
     flash('Configuración del sistema actualizada correctamente.', 'success')
     return redirect(url_for('configuracion'))
 
+# ═══════════════════════════════════════════════════════════════════════
+#   API REST SLURM — Endpoints
+# ═══════════════════════════════════════════════════════════════════════
+
+@app.route('/configuracion/rotar-clave-slurm', methods=['POST'])
+def rotar_clave_slurm():
+    """Genera una nueva clave HMAC y la muestra una única vez en /configuracion.
+    La clave anterior deja de funcionar inmediatamente."""
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    nueva = secrets.token_urlsafe(48)
+    cfg = get_configuracion()
+    cfg.slurm_hmac_secret = nueva
+    db.session.commit()
+
+    session['_nueva_clave_hmac'] = nueva
+    flash('Clave HMAC rotada. Copiala AHORA y actualizá la variable '
+          'SLURM_HMAC_SECRET en el clúster. La clave anterior ya no funciona.', 'warning')
+    return redirect(url_for('configuracion'))
+
+
+@app.route('/api/slurm/push', methods=['POST'])
+@verify_hmac
+def api_slurm_push():
+    """Recepción de snapshot del clúster. Requiere firma HMAC-SHA256."""
+    try:
+        payload = request.get_json(force=True, silent=False)
+    except Exception:
+        return jsonify({'error': 'JSON inválido'}), 400
+
+    if not isinstance(payload, dict):
+        return jsonify({'error': 'El payload debe ser un objeto JSON'}), 400
+
+    cluster = str(payload.get('cluster', 'nidtec'))[:64]
+    data = payload.get('data')
+    if not isinstance(data, dict):
+        return jsonify({'error': "Falta la clave 'data' con el snapshot"}), 400
+
+    ip_origen = (request.headers.get('X-Forwarded-For', request.remote_addr or '') or '').split(',')[0].strip()
+    bytes_recibidos = len(request.get_data() or b'')
+
+    snap = SlurmSnapshot(
+        cluster=cluster,
+        payload=payload,
+        ip_origen=ip_origen,
+        bytes_recibidos=bytes_recibidos,
+    )
+    db.session.add(snap)
+    db.session.commit()
+
+    # Limpieza perezosa: mantener solo los últimos 500 snapshots
+    try:
+        total = SlurmSnapshot.query.count()
+        if total > 500:
+            sobrantes = (SlurmSnapshot.query
+                         .order_by(SlurmSnapshot.timestamp.asc())
+                         .limit(total - 500).all())
+            for s in sobrantes:
+                db.session.delete(s)
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+    return jsonify({
+        'ok': True,
+        'id': snap.id,
+        'cluster': cluster,
+        'recibido_en': datetime.utcnow().isoformat() + 'Z',
+    }), 200
+
+
+@app.route('/api/slurm/status', methods=['GET'])
+def api_slurm_status():
+    """Estado del último push. Lo consume el front (polling cada 60 s)."""
+    if 'user_id' not in session or not session.get('is_admin'):
+        return jsonify({'ok': False, 'error': 'no-autorizado'}), 403
+
+    st = get_slurm_status()
+    return jsonify({
+        'ok': True,
+        'last_push': st['last_push'].timestamp() if st['last_push'] else None,
+        'last_push_fmt': st['last_push'].strftime('%d/%m/%Y %H:%M:%S') if st['last_push'] else None,
+        'segundos_desde_ultimo_push': st['segundos_desde_ultimo_push'],
+        'ip_origen': st['ip_origen'],
+        'cluster': st['cluster'],
+        'total_recibidos': st['total_recibidos'],
+    })
+
 @app.after_request
 def no_cache(response):
     if 'user_id' in session:
@@ -1774,18 +2119,11 @@ def no_cache(response):
 
 @app.route('/logout')
 def logout():
-    # 1. Limpiamos la sesión del usuario PRIMERO en el servidor
     session.clear()
-
-    # 2. Construimos la respuesta redirigiendo a la Landing Page ('index')
-    # Esto cargará tu index.html institucional de manera limpia
     resp = make_response(redirect(url_for('index')))
-
-    # 3. Forzamos la destrucción de la caché en el navegador por seguridad
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0, post-check=0, pre-check=0'
     resp.headers['Pragma'] = 'no-cache'
     resp.headers['Expires'] = '0'
-
     return resp
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1798,14 +2136,12 @@ def allowed_csv_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_CSV_EXTENSIONS
 
 def parse_si_no(val):
-    """Convierte SÍ/NO, TRUE/FALSE, 1/0 a booleano."""
     if val is None:
         return False
     s = str(val).strip().upper()
     return s in ('SI', 'SÍ', 'YES', 'TRUE', '1', 'ON')
 
 def parse_date_flex(val):
-    """Parsea fecha en DD/MM/YYYY o YYYY-MM-DD."""
     if not val or not str(val).strip():
         return None
     s = str(val).strip()
@@ -1822,7 +2158,7 @@ def cargar_csv():
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
 
-    resultado = None  # { 'insertadas': N, 'omitidas': N, 'errores': [...] }
+    resultado = None
 
     if request.method == 'POST':
         if 'csv_file' not in request.files:
@@ -1852,7 +2188,6 @@ def cargar_csv():
             flash('El CSV no tiene encabezados o está vacío.', 'danger')
             return redirect(request.url)
 
-        # Normalizar nombres de columnas
         col_map = {}
         for col in reader.fieldnames:
             c = col.strip().lower().replace(' ', '_').replace('-', '_').replace('/', '_').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u')
@@ -1865,7 +2200,6 @@ def cargar_csv():
 
         for idx, row in enumerate(reader, start=2):
             try:
-                # Mapear columnas normalizadas a campos del modelo
                 def get_val(*keys):
                     for k in keys:
                         norm = k.strip().lower().replace(' ', '_').replace('-', '_').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u')
@@ -1904,7 +2238,6 @@ def cargar_csv():
                 acceso_nodos_str   = get_val('acceso_nodos', 'nodos')
                 maquina_virtual_str = get_val('maquina_virtual', 'mv', 'vm')
 
-                # Buscar usuario solicitante por correo (o usar admin)
                 id_usuario = None
                 if correo_solicitante:
                     user = Usuario.query.filter_by(correo_electronico=correo_solicitante).first()
@@ -1913,7 +2246,6 @@ def cargar_csv():
                 if id_usuario is None:
                     id_usuario = admin_user_id
 
-                # Saltar si no hay nombre de proyecto
                 if not nombre_proyecto:
                     omitidas += 1
                     continue
@@ -1943,7 +2275,6 @@ def cargar_csv():
                 )
                 db.session.add(solicitud)
 
-                # Si la solicitud viene ACEPTADA, crear automáticamente aprobación + proyecto
                 if estado == 'ACEPTADA':
                     db.session.flush()
                     num_resolucion = f"RES-CSV-{datetime.now().year}-{solicitud.id_solicitud:03d}"
@@ -1964,6 +2295,15 @@ def cargar_csv():
                         observaciones=observaciones
                     )
                     db.session.add(nuevo_proyecto)
+
+                db.session.flush()
+                registrar_historial(
+                    id_solicitud=solicitud.id_solicitud,
+                    estado_anterior=None,
+                    estado_nuevo=estado,
+                    id_usuario=admin_user_id,
+                    observacion='Solicitud importada por CSV'
+                )
 
                 insertadas += 1
 
@@ -2058,6 +2398,7 @@ def borrar_todas_solicitudes():
 
     try:
         db.session.execute(db.text("DELETE FROM recursos"))
+        HistorialSolicitud.query.delete()
         Proyecto.query.delete()
         SolicitudAprobada.query.delete()
         Solicitud.query.delete()
@@ -2136,7 +2477,6 @@ def crear_noticia():
     db.session.add(nueva_noticia)
     db.session.commit()
 
-    # Notificar a todos: de inmediato si es IMPORTANTE, o 7 días antes del evento.
     dias_para_evento = (fecha_evento - datetime.now().date()).days if fecha_evento else None
     notificar_ahora = es_importante or (dias_para_evento is not None and dias_para_evento <= 7)
 
@@ -2151,7 +2491,6 @@ def crear_noticia():
             db.session.add(notif)
         db.session.commit()
 
-    # Enviar correo con la información de la noticia a todos los usuarios (opcional)
     if enviar_correo_activo:
         correos = [u.correo_electronico for u in Usuario.query.all() if u.correo_electronico]
         fev = f"<br><strong>Fecha del evento:</strong> {fecha_evento.strftime('%d/%m/%Y')}" if fecha_evento else ""
@@ -2227,7 +2566,6 @@ def submit_job():
     if not data:
         return jsonify({'error': 'Datos JSON requeridos'}), 400
 
-    # Validar campos obligatorios
     required = ['job_name', 'partition', 'nodes', 'ntasks_per_node', 'memory', 'walltime']
     for field in required:
         if field not in data or not str(data[field]).strip():
@@ -2241,42 +2579,34 @@ def submit_job():
     walltime  = str(data['walltime']).strip()
     script_content = data.get('script_content', '').strip()
 
-    # Slurm Accounting: Account (proyecto) y QOS opcionales
     account = str(data.get('account', '') or '').strip()
     qos = str(data.get('qos', '') or '').strip()
 
-    # Validar valores numéricos
     try:
         ni = int(nodes); nti = int(ntasks); mi = int(memory)
         if ni < 1 or nti < 1 or mi < 1: raise ValueError
     except ValueError:
         return jsonify({'error': 'Nodos, tareas por nodo y memoria deben ser enteros positivos'}), 400
 
-    # Validar walltime HH:MM:SS
     if not re.match(r'^\d{2}:\d{2}:\d{2}$', walltime):
         return jsonify({'error': 'Walltime debe tener formato HH:MM:SS'}), 400
 
-    # Validar partición (solo alfanumérico + guiones)
     if not re.match(r'^[a-zA-Z0-9_\-]+$', partition):
         return jsonify({'error': 'Partición contiene caracteres no válidos'}), 400
 
-    # Validar nombre del job
     if not re.match(r'^[a-zA-Z0-9_\-.\s]+$', job_name):
         return jsonify({'error': 'Nombre del job contiene caracteres no válidos'}), 400
 
-    # Validar Account y QOS (opcionales, mismo formato que la partición)
     if account and not re.match(r'^[a-zA-Z0-9_\-]+$', account):
         return jsonify({'error': 'Account contiene caracteres no válidos'}), 400
     if qos and not re.match(r'^[a-zA-Z0-9_\-]+$', qos):
         return jsonify({'error': 'QOS contiene caracteres no válidos'}), 400
 
-    # ── Generar script SBATCH de forma segura ──
     sbatch_lines = [
         '#!/bin/bash',
         f'#SBATCH --job-name={shlex.quote(job_name)}',
         f'#SBATCH --partition={shlex.quote(partition)}',
     ]
-    # Contabilización: el job queda asociado al Account (proyecto) y a su QOS
     if account:
         sbatch_lines.append(f'#SBATCH --account={shlex.quote(account)}')
     if qos:
@@ -2306,7 +2636,6 @@ def submit_job():
 
     full_script = '\n'.join(sbatch_lines)
 
-    # Escribir a archivo temporal y ejecutar sbatch
     try:
         with tempfile.NamedTemporaryFile(mode='w', suffix='.sh', delete=False, encoding='utf-8') as f:
             f.write(full_script)
@@ -2345,7 +2674,6 @@ def submit_job():
 # ── Terminal WebSocket Handlers ──────────────────────────────────────
 
 def _pty_read_loop(sid, master_fd, pid):
-    """Hilo lector del PTY → envía salida al cliente vía SocketIO."""
     try:
         while True:
             r, _, _ = select.select([master_fd], [], [], 0.1)
@@ -2363,7 +2691,6 @@ def _pty_read_loop(sid, master_fd, pid):
         _cleanup_terminal(sid)
 
 def _cleanup_terminal(sid):
-    """Limpia recursos de una terminal activa."""
     with _active_terminals_lock:
         entry = _active_terminals.pop(sid, None)
     if entry:
@@ -2383,13 +2710,11 @@ def _cleanup_terminal(sid):
 
 @socketio.on('connect')
 def ws_connect():
-    """Solo admins pueden conectar WebSocket."""
     if 'user_id' not in session or not session.get('is_admin'):
         return False
 
 @socketio.on('terminal:start')
 def ws_terminal_start(data):
-    """Inicia una sesión de terminal PTY con bash."""
     if not _HAS_PTY:
         emit('terminal:output', {'data': 'Error: PTY no disponible (solo Linux)\n'})
         return
@@ -2413,7 +2738,6 @@ def ws_terminal_start(data):
 
         pid = os.fork()
         if pid == 0:
-            # ── Hijo ──
             os.close(mfd)
             os.setsid()
             for fd in (0, 1, 2):
@@ -2426,7 +2750,6 @@ def ws_terminal_start(data):
                 pass
             os.execve('/bin/bash', ['/bin/bash', '--login'], os.environ)
 
-        # ── Padre ──
         os.close(sfd)
 
         with _active_terminals_lock:
@@ -2444,7 +2767,6 @@ def ws_terminal_start(data):
 
 @socketio.on('terminal:input')
 def ws_terminal_input(data):
-    """Escribe la entrada del usuario al PTY."""
     sid = request.sid
     with _active_terminals_lock:
         entry = _active_terminals.get(sid)
@@ -2456,7 +2778,6 @@ def ws_terminal_input(data):
 
 @socketio.on('terminal:resize')
 def ws_terminal_resize(data):
-    """Ajusta el tamaño de la terminal PTY."""
     sid = request.sid
     with _active_terminals_lock:
         entry = _active_terminals.get(sid)
@@ -2470,20 +2791,62 @@ def ws_terminal_resize(data):
 
 @socketio.on('disconnect')
 def ws_disconnect():
-    """Limpia la terminal al desconectarse."""
     _cleanup_terminal(request.sid)
 
 
-if __name__ == '__main__':
+def run_migrations():
+    """Migraciones idempotentes del esquema. Se ejecuta al importar el módulo."""
     with app.app_context():
         try:
-            # Crea la tabla de configuración del sistema si aún no existe
             db.create_all()
-            # Migración: agrega la columna es_importante a noticias (idempotente)
+
+            # Migración: columna es_importante en noticias
             db.session.execute(db.text(
                 "ALTER TABLE noticias ADD COLUMN IF NOT EXISTS es_importante BOOLEAN DEFAULT false"
             ))
+
+            # Migración: tabla historial_solicitudes
+            db.session.execute(db.text("""
+                CREATE TABLE IF NOT EXISTS historial_solicitudes (
+                    id_historial SERIAL PRIMARY KEY,
+                    id_solicitud INTEGER NOT NULL,
+                    fecha TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    estado_anterior CHARACTER VARYING(50),
+                    estado_nuevo CHARACTER VARYING(50) NOT NULL,
+                    id_usuario INTEGER,
+                    observacion TEXT
+                )
+            """))
+
+            # Migración: columna slurm_hmac_secret en configuracion_sistema
+            db.session.execute(db.text(
+                "ALTER TABLE configuracion_sistema "
+                "ADD COLUMN IF NOT EXISTS slurm_hmac_secret CHARACTER VARYING(255)"
+            ))
+
+            # Migración: tabla slurm_snapshots
+            db.session.execute(db.text("""
+                CREATE TABLE IF NOT EXISTS slurm_snapshots (
+                    id SERIAL PRIMARY KEY,
+                    cluster CHARACTER VARYING(64) NOT NULL DEFAULT 'nidtec',
+                    timestamp TIMESTAMP WITHOUT TIME ZONE DEFAULT (now() AT TIME ZONE 'utc'),
+                    payload JSONB NOT NULL,
+                    ip_origen CHARACTER VARYING(64),
+                    bytes_recibidos INTEGER DEFAULT 0
+                )
+            """))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_slurm_snapshots_timestamp "
+                "ON slurm_snapshots (timestamp DESC)"
+            ))
+
             db.session.commit()
         except Exception:
-            pass
+            db.session.rollback()
+
+
+run_migrations()
+
+
+if __name__ == '__main__':
     socketio.run(app, debug=True, port=5000, allow_unsafe_werkzeug=True)

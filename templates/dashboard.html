@@ -24,7 +24,7 @@
         }
         main.main-content { position: relative; z-index: 1; }
 
-        /* ── Modal premium ─────────────────────────────────────────── */
+        .request-card {
             border-radius: 16px;
             border: 1px solid rgba(255,255,255,0.07);
             transition: transform 0.2s ease, box-shadow 0.25s ease;
@@ -123,11 +123,11 @@
             text-transform: uppercase; color: #6366f1; margin-bottom: 0.5rem;
         }
 
-        .request-card {
+        .request-card { animation: fadeUp 0.4s ease forwards; }
+        @keyframes fadeUp {
             from { opacity: 0; transform: translateY(20px); }
             to   { opacity: 1; transform: translateY(0); }
         }
-        .request-card { animation: fadeUp 0.4s ease forwards; }
         .request-card:nth-child(1) { animation-delay: 0.05s; }
         .request-card:nth-child(2) { animation-delay: 0.10s; }
         .request-card:nth-child(3) { animation-delay: 0.15s; }
@@ -222,6 +222,13 @@
                 <i class="fas fa-sign-out-alt"></i>
             </a>
         </div>
+
+        <!-- ═══════════════════════════════════════════════════════════════
+             Banner de frescura del snapshot SLURM (solo admins)
+        ═══════════════════════════════════════════════════════════════ -->
+        {% if is_admin %}
+        <div id="slurmFreshness" class="mb-3"></div>
+        {% endif %}
 
         <!-- ── Flash messages ──────────────────────────────────────── -->
         {% with messages = get_flashed_messages(with_categories=true) %}
@@ -644,6 +651,13 @@
                                 <i class="fas fa-file-pdf me-1"></i>Vista Previa PDF
                             </button>
                         </li>
+                        <li class="nav-item">
+                            <button class="nav-link fw-semibold small px-0 py-2 bg-transparent border-0"
+                                    style="color:#94a3b8;border-bottom:2px solid transparent;border-radius:0"
+                                    data-bs-toggle="tab" data-bs-target="#histTab{{ s.id_solicitud }}" type="button">
+                                <i class="fas fa-history me-1"></i>Historial
+                            </button>
+                        </li>
                     </ul>
                     <div class="tab-content">
                         <!-- Tab: Detalle -->
@@ -721,6 +735,42 @@
                                     </div>
                                 </div>
                                 {% endif %}
+
+                                <div class="col-12">
+                                    <p class="modal-section-label"><i class="fas fa-history me-1" style="color:#818cf8"></i>Historial de Estados</p>
+                                    {% if s.historial %}
+                                    <div class="table-responsive">
+                                        <table class="table table-sm align-middle mb-0">
+                                            <thead>
+                                                <tr class="x-small text-uppercase text-muted">
+                                                    <th scope="col">Fecha</th>
+                                                    <th scope="col">Cambio</th>
+                                                    <th scope="col">Usuario</th>
+                                                    <th scope="col">Observación</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {% for h in s.historial %}
+                                                <tr>
+                                                    <td class="x-small text-muted" style="white-space:nowrap">{{ h.fecha.strftime('%d/%m/%Y %H:%M') if h.fecha else '—' }}</td>
+                                                    <td style="white-space:nowrap">
+                                                        {% if h.estado_anterior %}
+                                                        <span class="badge bg-secondary text-white">{{ h.estado_anterior }}</span>
+                                                        <i class="fas fa-arrow-right mx-1" style="font-size:.65rem;color:#94a3b8"></i>
+                                                        {% endif %}
+                                                        <span class="badge {% if h.estado_nuevo == 'ACEPTADA' %}bg-success{% elif h.estado_nuevo == 'RECHAZADA' %}bg-danger{% elif h.estado_nuevo == 'PENDIENTE' %}bg-warning text-dark{% else %}bg-info{% endif %}">{{ h.estado_nuevo }}</span>
+                                                    </td>
+                                                    <td class="x-small">{{ h.usuario or '—' }}</td>
+                                                    <td class="x-small text-muted">{{ h.observacion or '—' }}</td>
+                                                </tr>
+                                                {% endfor %}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    {% else %}
+                                    <p class="text-muted fst-italic small mb-0">Sin cambios registrados.</p>
+                                    {% endif %}
+                                </div>
                             </div>
                         </div>
 
@@ -731,6 +781,45 @@
                                         style="width:100%;height:500px;border:none;background:white"
                                         title="Vista previa PDF"></iframe>
                             </div>
+                        </div>
+
+                        <!-- Tab: Historial -->
+                        <div class="tab-pane fade p-4" id="histTab{{ s.id_solicitud }}">
+                            {% if s.historial %}
+                            <div class="table-responsive">
+                                <table class="table table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr class="x-small text-uppercase text-muted">
+                                            <th scope="col">Fecha</th>
+                                            <th scope="col">Cambio</th>
+                                            <th scope="col">Usuario</th>
+                                            <th scope="col">Observación</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for h in s.historial %}
+                                        <tr>
+                                            <td class="x-small text-muted" style="white-space:nowrap">{{ h.fecha.strftime('%d/%m/%Y %H:%M') if h.fecha else '—' }}</td>
+                                            <td style="white-space:nowrap">
+                                                {% if h.estado_anterior %}
+                                                <span class="badge bg-secondary text-white">{{ h.estado_anterior }}</span>
+                                                <i class="fas fa-arrow-right mx-1" style="font-size:.65rem;color:#94a3b8"></i>
+                                                {% endif %}
+                                                <span class="badge {% if h.estado_nuevo == 'ACEPTADA' %}bg-success{% elif h.estado_nuevo == 'RECHAZADA' %}bg-danger{% elif h.estado_nuevo == 'PENDIENTE' %}bg-warning text-dark{% else %}bg-info{% endif %}">{{ h.estado_nuevo }}</span>
+                                            </td>
+                                            <td class="x-small">{{ h.usuario or '—' }}</td>
+                                            <td class="x-small text-muted">{{ h.observacion or '—' }}</td>
+                                        </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                            {% else %}
+                            <p class="text-center text-muted py-5 mb-0">
+                                <i class="fas fa-history me-2" style="opacity:.3;font-size:2rem"></i><br>
+                                Sin cambios registrados.
+                            </p>
+                            {% endif %}
                         </div>
                     </div>
                 </div>
@@ -815,7 +904,7 @@
             const empty = document.getElementById('emptySearch');
             if (empty) empty.remove();
             const container = document.getElementById('contenedorSolicitudes');
-            if (visible === 0 && term) {
+            if (visible === 0 && term && container) {
                 const msg = document.createElement('div');
                 msg.id = 'emptySearch';
                 msg.className = 'glass-card empty-state';
@@ -829,6 +918,7 @@
             filtrarSolicitudes();
         }
     </script>
+
     <!-- ── Modal borrar todas las solicitudes ── -->
     <div class="modal fade" id="modalBorrarTodas" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
@@ -858,7 +948,53 @@
         </div>
     </div>
 
+    <!-- ═══════════════════════════════════════════════════════════════════
+         Polling del estado de sincronización del clúster (solo admins)
+    ═══════════════════════════════════════════════════════════════════ -->
+    {% if is_admin %}
+    <script>
+    (function () {
+        function refresh() {
+            fetch('/api/slurm/status', { credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    const box = document.getElementById('slurmFreshness');
+                    if (!box) return;
+
+                    if (!data.ok || !data.last_push) {
+                        box.innerHTML = `
+                          <div class="alert alert-secondary d-flex align-items-center gap-2 mb-0 py-2 px-3">
+                            <i class="fas fa-plug text-muted"></i>
+                            <span class="small text-muted">API REST SLURM: sin datos recibidos todavía.</span>
+                          </div>`;
+                        return;
+                    }
+
+                    const min = Math.floor(data.segundos_desde_ultimo_push / 60);
+                    const ok = min < 10;
+                    const warn = min < 60;
+                    const cls = ok ? 'alert-success' : (warn ? 'alert-warning' : 'alert-danger');
+                    const icon = ok ? 'fa-check-circle' : (warn ? 'fa-clock' : 'fa-exclamation-triangle');
+                    const msg = ok ? `Clúster sincronizado (${min} min)` :
+                                warn ? `Clúster con retraso (${min} min)` :
+                                       `Clúster sin reportar (${Math.floor(min / 60)} h)`;
+
+                    box.innerHTML = `
+                      <div class="alert ${cls} d-flex align-items-center gap-2 mb-0 py-2 px-3">
+                        <i class="fas ${icon}"></i>
+                        <span class="small">${msg} · ${data.total_recibidos || 0} snapshots recibidos.</span>
+                      </div>`;
+                })
+                .catch(() => {});
+        }
+        refresh();
+        setInterval(refresh, 60000);
+    })();
+    </script>
+    {% endif %}
+
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
     <script src="{{ url_for('static', filename='js/session.js') }}"></script>
 </body>
+
 </html>

@@ -27,9 +27,6 @@
         }
         main.main-content { position: relative; z-index: 1; }
 
-        /* ════════════════════════════════════════════════════════════════════
-           ALIASES DE COLOR (heredan la paleta global de style.css)
-        ════════════════════════════════════════════════════════════════════ */
         :root {
             --pred-bg: var(--bg-dark);
             --pred-card: var(--card-bg);
@@ -61,9 +58,6 @@
         h2 { font-size: 1.05rem; }
         .xs { font-size: .78rem; }
 
-        /* ════════════════════════════════════════════════════════════════════
-           BOTONES (pbtn, evita conflicto con .btn de Bootstrap)
-        ════════════════════════════════════════════════════════════════════ */
         .pbtn {
             border: none; border-radius: 10px; padding: 9px 14px;
             font-weight: 600; font-size: .82rem; cursor: pointer;
@@ -81,9 +75,6 @@
         .pbtn-sm { padding: 6px 10px; font-size: .74rem; border-radius: 8px; }
         .pbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
 
-        /* ════════════════════════════════════════════════════════════════════
-           ALERTA GLOBAL
-        ════════════════════════════════════════════════════════════════════ */
         .pred-alert {
             display: flex; align-items: center; gap: 12px;
             border-radius: 14px; padding: 13px 16px; margin-bottom: 18px;
@@ -99,9 +90,6 @@
         .pred-alert-yellow { background: var(--yellow-bg); color: var(--yellow); border-color: var(--yellow); }
         .pred-alert-green  { background: var(--green-bg);  color: var(--green);  border-color: var(--green); }
 
-        /* ════════════════════════════════════════════════════════════════════
-           PANELES
-        ════════════════════════════════════════════════════════════════════ */
         .panel {
             background: var(--pred-card);
             border: 1px solid var(--pred-border);
@@ -122,9 +110,6 @@
         }
         .chart-box { position: relative; height: 320px; }
 
-        /* ════════════════════════════════════════════════════════════════════
-           TARJETAS DE SOFTWARE (sw-card, evita conflicto con .card de Bootstrap)
-        ════════════════════════════════════════════════════════════════════ */
         .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; margin-bottom: 18px; }
         .sw-card {
             background: var(--pred-card);
@@ -152,9 +137,6 @@
         .meta-grid span { color: var(--pred-muted); }
         .meta-grid b { font-weight: 700; }
 
-        /* ════════════════════════════════════════════════════════════════════
-           CHIPS DE ALERTA
-        ════════════════════════════════════════════════════════════════════ */
         .chip {
             display: inline-flex; align-items: center; gap: 6px;
             font-size: .68rem; font-weight: 800; letter-spacing: .6px;
@@ -169,9 +151,6 @@
         .chip-roja .dot, .chip-amarilla .dot, .chip-naranja .dot { animation: blink 1.6s infinite; }
         @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 
-        /* ════════════════════════════════════════════════════════════════════
-           PARÁMETROS
-        ════════════════════════════════════════════════════════════════════ */
         .params-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
         .param-panel {
             background: var(--pred-card2);
@@ -205,7 +184,6 @@
         }
         .global-controls .pbtn { margin-left: auto; padding: 10px 20px; }
 
-        /* Barra de progreso de la simulación (mc- para evitar .progress de Bootstrap) */
         .mc-progress-wrap { display: none; margin-top: 14px; }
         .mc-progress-wrap.visible { display: block; animation: fadeUp .3s ease both; }
         .mc-progress-track { height: 10px; border-radius: 50px; background: var(--track); overflow: hidden; }
@@ -219,18 +197,12 @@
         @keyframes shimmer { 0% { background-position: 0% 0; } 100% { background-position: -200% 0; } }
         .mc-progress-text { display: flex; justify-content: space-between; font-size: .76rem; color: var(--pred-muted); margin-top: 6px; }
 
-        /* ════════════════════════════════════════════════════════════════════
-           AJUSTE MANUAL
-        ════════════════════════════════════════════════════════════════════ */
         .dev-line { display: flex; align-items: center; gap: 8px; margin-top: 10px; min-height: 24px; }
         .dev-line .chip { font-size: .74rem; }
         .btn-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
         .hint { font-size: .74rem; color: var(--pred-muted); margin-bottom: 6px; }
         .hint b { color: var(--pred-text); }
 
-        /* ════════════════════════════════════════════════════════════════════
-           TABLA HISTÓRICA
-        ════════════════════════════════════════════════════════════════════ */
         .table-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
         .table-filters select, .table-filters input[type="text"] {
             background: var(--pred-card); color: var(--pred-text);
@@ -256,7 +228,6 @@
         .tag-fail { color: var(--red); font-weight: 700; }
         .table-count { color: var(--pred-muted); font-size: .78rem; }
 
-        /* ── Control de fuga de datos ─────────────────────────────────── */
         .chip-neutral { background: var(--pred-border); color: var(--pred-muted); }
         .leak-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 4px; }
         .leak-stat { background: var(--pred-card); border: 1px solid var(--pred-border); border-radius: 12px; padding: 12px 14px; }
@@ -355,7 +326,6 @@
 
     <main class="main-content">
 
-        <!-- ── Top bar (tema, notificaciones, salir) ──────────────────── -->
         <div class="top-bar">
             <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
                 <i class="fas fa-moon theme-toggle-icon"></i>
@@ -366,7 +336,6 @@
             </a>
         </div>
 
-        <!-- ── Flash messages ─────────────────────────────────────────── -->
         {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
         {% for category, message in messages %}
@@ -380,7 +349,6 @@
 
         <div id="dashboard">
 
-            <!-- ── Cabecera de la página ───────────────────────────────── -->
             <header class="mb-4 d-flex justify-content-between align-items-start flex-wrap gap-3">
                 <div>
                     <h2 class="fw-bold"><i class="fas fa-brain me-2 text-primary"></i>Análisis Predictivo · Licencias de Software</h2>
@@ -396,16 +364,13 @@
                 </div>
             </header>
 
-            <!-- ── Alerta global (tiempo real) ─────────────────────────── -->
             <div id="alertBanner" class="pred-alert hidden">
                 <span class="icon">◆</span>
                 <span id="alertMsg"></span>
             </div>
 
-            <!-- ── Tarjetas principales (se generan por JS) ────────────── -->
             <section id="cards" class="cards-grid"></section>
 
-            <!-- ── Parámetros configurables ────────────────────────────── -->
             <section class="panel">
                 <div class="panel-head">
                     <div>
@@ -457,7 +422,6 @@
                 </div>
             </section>
 
-            <!-- ── Ajuste manual ───────────────────────────────────────── -->
             <section class="panel">
                 <div class="panel-head">
                     <div>
@@ -468,7 +432,6 @@
                 <div id="manualGrid" class="params-grid"></div>
             </section>
 
-            <!-- ── Gráficos ────────────────────────────────────────────── -->
             <section class="charts-grid">
                 <div class="panel chart-panel span2">
                     <div class="chart-title">
@@ -503,14 +466,18 @@
                 </div>
             </section>
 
-            <!-- ── Control de fuga de datos (backtesting / leakage) ─────── -->
             <section class="panel no-export">
                 <div class="panel-head">
                     <div>
                         <h2 class="fw-bold"><i class="fas fa-shield-halved me-2 text-primary"></i>Control de fuga de datos (backtesting)</h2>
                         <p class="sub">Valida que la predicción no use información futura: ajusta con datos pasados (train) y evalúa contra datos futuros (test). Un modelo correcto no reporta error cero.</p>
                     </div>
-                    <span id="leakBadge" class="chip chip-neutral"><span class="dot"></span>Cargando…</span>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <span class="chip chip-neutral" id="slurmSourceChip" title="Origen de la serie histórica">
+                            <span class="dot"></span>Fuente: SLURM REST
+                        </span>
+                        <span id="leakBadge" class="chip chip-neutral"><span class="dot"></span>Cargando…</span>
+                    </div>
                 </div>
                 <div class="leak-stats" id="leakStats"></div>
                 <div class="panel-head" style="margin-top:14px">
@@ -539,7 +506,6 @@
                 <p class="leak-note" id="leakNote"></p>
             </section>
 
-            <!-- ── Tabla histórica simulada ────────────────────────────── -->
             <section class="panel">
                 <div class="panel-head">
                     <div>
@@ -581,39 +547,27 @@
     (function () {
         'use strict';
 
-        /* ════════════════════════════════════════════════════════════════════
-           CONFIGURACIÓN DEL CLUSTER Y SOFTWARES
-        ════════════════════════════════════════════════════════════════════ */
-        /* Para añadir más softwares solo agregue una entrada aquí: clave, nombre
-           visible, color y parámetros por defecto (λ, duración, α, margen, límites).
-           El `hist` define los rangos usados en el historial de ejemplo. */
         const SOFTWARES = [
             { key: 'matlab',     nombre: 'MATLAB',     color: '#0076A8', def: { lambda: 6.0, duracion: 1.5, alpha: 0.15, margen: 0.20, lmin: 5,  lmax: 20 }, hist: { min: 30, max: 300, cpus: [8, 16, 32],     ram: [16, 32, 64],   gpu: 0.05 } },
             { key: 'ansys',      nombre: 'ANSYS',      color: '#FF6A00', def: { lambda: 3.0, duracion: 4.0, alpha: 0.10, margen: 0.20, lmin: 8,  lmax: 25 }, hist: { min: 90, max: 480, cpus: [16, 32],        ram: [32, 64, 128],  gpu: 0.10 } },
             { key: 'tensorflow', nombre: 'TensorFlow', color: '#FF6F00', def: { lambda: 1.0, duracion: 2.0, alpha: 0.08, margen: 0.20, lmin: 2,  lmax: 10 }, hist: { min: 60, max: 360, cpus: [8, 16],          ram: [8, 16, 32],    gpu: 0.95 } },
             { key: 'cpp',        nombre: 'C++',        color: '#00599C', def: { lambda: 2.0, duracion: 1.0, alpha: 0.05, margen: 0.20, lmin: 4,  lmax: 15 }, hist: { min: 20, max: 180, cpus: [4, 8, 16],        ram: [8, 16, 32],    gpu: 0.0 } }
         ];
-        const HORAS = 720;          // 30 días
-        const NQ    = 8192;         // puntos de la tabla de cuantiles LogNormal
-        const SIGMA_DUR = 0.3;      // sigma de la LogNormal de duración
+        const HORAS = 720;
+        const NQ    = 8192;
+        const SIGMA_DUR = 0.3;
 
-        /* ════════════════════════════════════════════════════════════════════
-           ESTADO GLOBAL
-        ════════════════════════════════════════════════════════════════════ */
         const state = {
-            manual: {},      // por software: licencias manuales (null = automático)
-            results: {},     // por software: {maxValues, L_auto, L_compra, p90, p95, p99, media, mediana, alert, daily[]}
-            charts: {},      // instancias de Chart.js
+            manual: {},
+            results: {},
+            charts: {},
             table: { sortKey: 'fecha', dir: -1, sw: 'todos', q: '' },
             busy: false,
             lastRun: null,
-            realHist: null,  // serie real desde la BD (control de fuga)
-            leak: null       // resultado del backtest {train,test,forecast,mape,mae,p95,status}
+            realHist: null,
+            leak: null
         };
 
-        /* ════════════════════════════════════════════════════════════════════
-           PRNG SEMILLADO (mulberry32) — resultados reproducibles
-        ════════════════════════════════════════════════════════════════════ */
         function mulberry32(seed) {
             let a = seed >>> 0;
             return function () {
@@ -625,11 +579,6 @@
             };
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           DISTRIBUCIONES DE PROBABILIDAD
-        ════════════════════════════════════════════════════════════════════ */
-
-        // Inversa normal aproximada (Acklam) para construir la tabla de cuantiles
         function normInv(p) {
             const a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
             const b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
@@ -650,7 +599,6 @@
             }
         }
 
-        // Tabla de cuantiles de la LogNormal(media, sigma): mu = ln(media) - sigma²/2
         function buildQuantileTable(media, sigma, n) {
             const mu = Math.log(media) - (sigma * sigma) / 2;
             const tab = new Float64Array(n);
@@ -660,7 +608,6 @@
             return tab;
         }
 
-        // CDF de Poisson(λ) para muestreo rápido por búsqueda binaria
         function buildPoissonCdf(lambda, k) {
             const cdf = new Float64Array(k + 1);
             let term = Math.exp(-lambda), sum = 0;
@@ -672,7 +619,6 @@
             return cdf;
         }
 
-        // Muestra Poisson(λ) mediante inversión sobre la CDF precalculada
         function poissonDraw(cdf, k, rng) {
             const u = rng();
             let lo = 0, hi = k + 1;
@@ -683,10 +629,6 @@
             return lo;
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           ERLANG (estimación rápida) — fórmula especificada:
-           P_pérdida = (ρ^L / L!) / Σ_{k=0..L} ρ^k / k!,  con ρ = λ × duración_media
-        ════════════════════════════════════════════════════════════════════ */
         function erlangLoss(rho, L) {
             let term = 1, sum = 1;
             for (let k = 1; k <= L; k++) {
@@ -696,7 +638,6 @@
             return term / sum;
         }
 
-        // Menor L tal que la probabilidad de pérdida ≤ (1 - nivelServicio)
         function erlangRequired(rho, nivelServicio, cap) {
             const target = 1 - nivelServicio;
             const maxL = cap || 2000;
@@ -705,9 +646,6 @@
             return L;
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           ESTADÍSTICOS
-        ════════════════════════════════════════════════════════════════════ */
         function percentil(vals, p) {
             const n = vals.length;
             const idx = Math.min(n - 1, Math.max(0, Math.floor(p * (n - 1))));
@@ -723,16 +661,6 @@
             return n % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           SIMULACIÓN MONTE CARLO
-           Por iteración: llegadas Poisson(λ) cada hora durante 720 h; duración
-           LogNormal(media, 0.3); con probabilidad α la duración se trunca a
-           Uniforme(0, duración). Se guarda el MÁXIMO de trabajos concurrentes.
-
-           Nota: equivale exactamente al pseudocódigo de referencia (cola +
-           filtro `fin > t`), pero en O(1) por hora usando "cubos" de fin: un
-           trabajo con fin = f se libera en la hora ceil(f), igual que el filtro.
-        ════════════════════════════════════════════════════════════════════ */
         async function simulateWithProgress(p, rng, nIter, onProg) {
             const tab = buildQuantileTable(p.duracion, SIGMA_DUR, NQ);
             const cdf = buildPoissonCdf(p.lambda, 40);
@@ -747,30 +675,29 @@
                     ends.fill(0);
                     let activos = 0, max = 0;
                     for (let t = 0; t < HORAS; t++) {
-                        const n = poissonDraw(cdf, 40, rng);       // llegadas en la hora t
+                        const n = poissonDraw(cdf, 40, rng);
                         for (let i = 0; i < n; i++) {
-                            let d = tab[(rng() * NQ) | 0];         // duración LogNormal
-                            const r = rng();                        // fuga: P = α
-                            if (r < p.alpha) d *= r * invAlpha;     // → Uniforme(0, duración)
-                            const idx = (t + d + 1) | 0;            // hora de liberación = ceil(fin)
+                            let d = tab[(rng() * NQ) | 0];
+                            const r = rng();
+                            if (r < p.alpha) d *= r * invAlpha;
+                            const idx = (t + d + 1) | 0;
                             if (idx <= HORAS + 79) ends[idx]++;
                         }
-                        activos += n - ends[t];                     // concurrentes en la hora t
+                        activos += n - ends[t];
                         if (activos > max) max = activos;
                     }
                     maxValues[iter] = max;
                 }
                 if (onProg) onProg(end / nIter);
-                await new Promise(r => setTimeout(r, 0));           // deja respirar a la UI
+                await new Promise(r => setTimeout(r, 0));
             }
 
-            // Estadísticos sobre las iteraciones
             const sorted = Array.prototype.slice.call(maxValues).sort((a, b) => a - b);
             const nivel = p.nivelServicio;
             const p90  = percentil(sorted, 0.90);
             const p95  = percentil(sorted, nivel);
             const p99  = percentil(sorted, 0.99);
-            const L_auto = Math.ceil(p95 * (1 + p.margen));         // L_auto = ceil(P95 × (1+margen))
+            const L_auto = Math.ceil(p95 * (1 + p.margen));
             const L_compra = Math.max(p.lmin, Math.min(p.lmax, L_auto));
 
             return {
@@ -782,12 +709,10 @@
                 L_auto: L_auto,
                 L_compra: L_compra,
                 rho: p.lambda * p.duracion,
-                daily: simulateDaily(p, rng)                        // proyección de 30 días
+                daily: simulateDaily(p, rng)
             };
         }
 
-        // Proyección diaria (para el gráfico de demanda temporal): simula 24 h
-        // por día y registra los concurrentes por hora → media, P10 y P90 (80%).
         function simulateDaily(p, rng) {
             const tab = buildQuantileTable(p.duracion, SIGMA_DUR, NQ);
             const cdf = buildPoissonCdf(p.lambda, 40);
@@ -820,9 +745,6 @@
             return out;
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           LECTURA DE PARÁMETROS DESDE LOS INPUTS
-        ════════════════════════════════════════════════════════════════════ */
         function readParams(key) {
             const g = id => document.getElementById(id);
             return {
@@ -836,13 +758,6 @@
             };
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           SISTEMA DE ALERTAS
-           ROJA    → L_auto < L_min  (subcompra crítica)
-           NARANJA → L_auto > L_max  (sobrecompra)
-           AMARILLA→ ajuste manual difiere >30% del automático
-           VERDE   → todo normal
-        ════════════════════════════════════════════════════════════════════ */
         function computeAlert(p, res, manual) {
             if (res.L_auto < p.lmin) return 'roja';
             if (res.L_auto > p.lmax) return 'naranja';
@@ -862,11 +777,6 @@
             }[tipo];
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           CONSTRUCCIÓN DE LA INTERFAZ
-        ════════════════════════════════════════════════════════════════════ */
-
-        // --- Tarjetas principales ---
         function buildCards() {
             const cont = document.getElementById('cards');
             cont.innerHTML = SOFTWARES.map(s => `
@@ -897,7 +807,6 @@
                 </article>`).join('');
         }
 
-        // --- Paneles de parámetros (sliders + inputs) ---
         function buildParams() {
             const cont = document.getElementById('paramsGrid');
             const block = s => `
@@ -916,7 +825,6 @@
                 </fieldset>`;
             cont.innerHTML = SOFTWARES.map(block).join('');
 
-            // Actualizar etiquetas al mover los controles
             SOFTWARES.forEach(s => {
                 const binds = [
                     ['lambda', v => parseFloat(v).toFixed(1)],
@@ -932,7 +840,6 @@
             });
         }
 
-        // --- Paneles de ajuste manual ---
         function buildManual() {
             const cont = document.getElementById('manualGrid');
             cont.innerHTML = SOFTWARES.map(s => `
@@ -971,9 +878,6 @@
             });
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           SELECTORES DINÁMICOS (se llenan desde SOFTWARES)
-        ════════════════════════════════════════════════════════════════════ */
         function populateSelects() {
             const hist = document.getElementById('histSoftware');
             const sens = document.getElementById('sensSoftware');
@@ -988,9 +892,6 @@
             });
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           ACTUALIZACIÓN DE TARJETAS
-        ════════════════════════════════════════════════════════════════════ */
         function updateCard(key) {
             const s = SOFTWARES.find(x => x.key === key);
             const res = state.results[key];
@@ -1020,7 +921,6 @@
             g('m-' + key + '-lauto').textContent = res.L_auto;
             g('m-' + key + '-lcompra').textContent = res.L_compra;
 
-            // Panel manual
             g('ma-' + key).textContent = res.L_compra;
             const devEl = g('md-' + key);
             if (manual !== null) {
@@ -1060,9 +960,6 @@
             document.querySelector('#alertBanner .icon').textContent = info.icon;
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           GRÁFICOS
-        ════════════════════════════════════════════════════════════════════ */
         function themeColors() {
             const dark = document.documentElement.getAttribute('data-theme') === 'dark';
             return {
@@ -1094,11 +991,9 @@
             };
         }
 
-        // Gráfico 1 — Demanda temporal (líneas + banda de confianza 80%)
         function buildChartDemanda() {
             const ctx = document.getElementById('chartDemanda').getContext('2d');
-            const charts = state.charts;
-            charts.demanda = new Chart(ctx, {
+            state.charts.demanda = new Chart(ctx, {
                 type: 'line',
                 data: {
                     labels: Array.from({ length: 30 }, (_, i) => 'Día ' + (i + 1)),
@@ -1140,7 +1035,6 @@
             return `rgba(${r},${g},${b},${a})`;
         }
 
-        // Gráfico 2 — Histograma de la demanda máxima simulada + línea del percentil
         const percentileLine = {
             id: 'percentileLine',
             afterDatasetsDraw(chart, _args, opts) {
@@ -1205,7 +1099,6 @@
             const s = SOFTWARES.find(x => x.key === key);
             const bins = buildHistogram(res.maxValues, 16);
             const pct = Math.round(readParams(key).nivelServicio * 100);
-            // Índice del bin que contiene el percentil del nivel de servicio
             const low = Math.min.apply(null, res.maxValues);
             const binIdx = Math.min(bins.labels.length - 1, Math.max(0, Math.floor((res.p95 - low) / bins.binWidth)));
             chart.data.labels = bins.labels;
@@ -1219,12 +1112,10 @@
                     maxBarThickness: 42
                 }
             ];
-            // Línea del percentil: la dibuja el plugin en la posición del bin
             chart.options.plugins.percentileLine = { value: res.p95, binIndex: binIdx, color: s.color, label: 'P' + pct + ' = ' + res.p95 };
             chart.update();
         }
 
-        // Gráfico 3 — Comparativa: L_compra / L_auto / L_min / L_max
         function buildChartCompare() {
             const ctx = document.getElementById('chartCompare').getContext('2d');
             state.charts.compare = new Chart(ctx, {
@@ -1250,7 +1141,6 @@
             chart.update();
         }
 
-        // Gráfico 4 — Sensibilidad: recomendación vs λ y α (Erlang, estimación rápida)
         function buildChartSens() {
             const ctx = document.getElementById('chartSens').getContext('2d');
             state.charts.sens = new Chart(ctx, {
@@ -1295,9 +1185,6 @@
             chart.update();
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           TABLA HISTÓRICA (datos simulados)
-        ════════════════════════════════════════════════════════════════════ */
         let historicos = [];
 
         function generarHistoricos() {
@@ -1351,7 +1238,6 @@
                 </tr>`;
             }).join('');
             document.getElementById('tableCount').textContent = rows.length + ' de ' + historicos.length + ' registros';
-            // Indicadores de orden en los encabezados
             document.querySelectorAll('.hist-table thead th').forEach(th => {
                 const arrow = th.querySelector('.arrow');
                 if (th.dataset.key === sortKey) arrow.textContent = dir === 1 ? '▲' : '▼';
@@ -1359,9 +1245,6 @@
             });
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           EJECUCIÓN DE LA SIMULACIÓN (asíncrona, con progreso)
-        ════════════════════════════════════════════════════════════════════ */
         async function runSimulation() {
             if (state.busy) return;
             state.busy = true;
@@ -1401,8 +1284,6 @@
             updateAll();
         }
 
-        // Aplica el "margen de pico" global (cola/prioridad) sobre L_auto y
-        // re-deriva L_compra dentro de [lmin, lmax] — control de subcompra.
         function applySpikeMargin() {
             const m = parseFloat(document.getElementById('spikeMargin').value) || 0;
             SOFTWARES.forEach(s => {
@@ -1432,7 +1313,6 @@
             updateChartTheme();
         }
 
-        // Recolorea los gráficos tras cambiar de tema (oscuro/claro)
         function updateChartTheme() {
             Object.values(state.charts).forEach(chart => {
                 if (!chart) return;
@@ -1452,9 +1332,6 @@
             });
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           EXPORTACIONES
-        ════════════════════════════════════════════════════════════════════ */
         function exportCsv() {
             const rows = [];
             rows.push('=== RESUMEN DE SIMULACIÓN ===');
@@ -1507,15 +1384,6 @@
             html2pdf().set(opt).from(el).save();
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           CONTROL DE FUGA DE DATOS (backtesting temporal / leakage)
-        ════════════════════════════════════════════════════════════════════
-           La regla de oro anti-leakage: al predecir un punto futuro, un modelo
-           NO puede usar observaciones posteriores a ese punto. Aquí dividimos la
-           serie real (desde la BD) en train (pasado) y test (futuro), ajustamos la
-           tasa de llegadas λ SOLO con train y pronosticamos test. Un MAPE razonable
-           y > 0 indica que NO hay fuga; un error ~0 delata que el modelo "vio" el
-           futuro (leakage). */
         function buildLeakChart() {
             const ctx = document.getElementById('chartLeak').getContext('2d');
             if (state.charts.leak) state.charts.leak.destroy();
@@ -1553,8 +1421,6 @@
             return (rh.por_nodo && rh.por_nodo[nodo]) || [];
         }
 
-        // Backtest sin fuga: fit λ con train (recortado a las primeras semanas),
-        // pronóstico naive = media(train) → compara contra test.
         function runLeakBacktest(series, nTest) {
             const n = series.length;
             const nTrain = Math.max(2, n - nTest);
@@ -1565,7 +1431,6 @@
             const forecast = Array(n).fill(null);
             for (let i = 0; i < nTrain; i++) forecast[i] = train[i];
             for (let i = nTrain; i < n; i++) forecast[i] = Math.max(lambda, 0);
-            // Métricas solo sobre test (futuro nunca visto en el ajuste)
             let errSum = 0, absErr = 0;
             const nPred = test.length;
             for (let i = 0; i < nTest; i++) {
@@ -1575,7 +1440,6 @@
             }
             const mape = nPred > 0 ? (errSum / nPred) * 100 : 0;
             const mae = nPred > 0 ? absErr / nPred : 0;
-            // Percentil 95 de la demanda de train → "licencias recomendadas" vs pico real
             const sorted = train.slice().sort((a, b) => a - b);
             const p95t = sorted[Math.min(sorted.length - 1, Math.floor(0.95 * sorted.length))];
             const picoTest = test.length ? Math.max(...test) : 0;
@@ -1604,7 +1468,6 @@
             }
             state.leak = res;
 
-            // Indicador de leakage: modelo sin fuga debe tener error > 0 y razonable.
             let cls, txt;
             if (res.mape <= 0.5) {
                 cls = 'chip-roja'; txt = 'Fuga detectada';
@@ -1660,8 +1523,6 @@
             chart.update();
         }
 
-        // Carga el historial real desde la BD y (cuando hay datos) ajusta el λ
-        // por defecto y rellena los selectores del panel de fuga.
         async function loadRealHistory() {
             try {
                 const resp = await fetch('/analisis_predictivo/historial');
@@ -1670,7 +1531,22 @@
                 if (!data || !Array.isArray(data.total)) throw new Error('formato');
                 state.realHist = data;
 
-                // Selector de software (X) para el backtest
+                // Actualizar chip de fuente según metadatos del snapshot
+                const chip = document.getElementById('slurmSourceChip');
+                if (chip && data.meta) {
+                    if (data.meta.stale) {
+                        chip.className = 'chip chip-amarilla';
+                        chip.innerHTML = '<span class="dot"></span>Datos con ' +
+                            Math.floor(data.meta.segundos / 60) + ' min de antigüedad';
+                    } else if (data.meta.fresh) {
+                        chip.className = 'chip chip-verde';
+                        chip.innerHTML = '<span class="dot"></span>SLURM REST · sincronizado';
+                    } else {
+                        chip.className = 'chip chip-neutral';
+                        chip.innerHTML = '<span class="dot"></span>Fuente: SLURM REST';
+                    }
+                }
+
                 const sel = document.getElementById('leakSoftware');
                 sel.innerHTML = '<option value="total">Total (todos los softwares)</option>';
                 const keyz = data.software_keys || [];
@@ -1681,15 +1557,12 @@
                     sel.appendChild(o);
                 });
 
-                // Si hay demanda real, priorizar λ estimado reales (solo pasado)
                 if (data.registros > 0) {
                     const totalDem = data.total.reduce((a, b) => a + b, 0);
                     const nSem = data.n_semanas || 52;
                     if (totalDem > 0) {
-                        // Repartir proporcionalmente entre softwares por peso histórico
                         SOFTWARES.forEach(s => {
                             const el = document.getElementById('p-' + s.key + '-lambda');
-                            // λ/software proporcional al peso del software en la demanda total
                             const peso = 1 / SOFTWARES.length;
                             const arr = Math.max(0.5, (totalDem / Math.max(nSem, 1)) * peso / (30 * 24) * 24);
                             el.value = Math.min(20, Math.round(arr * 2) / 2);
@@ -1704,11 +1577,7 @@
             }
         }
 
-        /* ════════════════════════════════════════════════════════════════════
-           EVENTOS Y ARRANQUE
-        ════════════════════════════════════════════════════════════════════ */
         function bindEvents() {
-            // Simulación
             document.getElementById('btnSimulate').addEventListener('click', runSimulation);
             document.getElementById('serviceLevel').addEventListener('change', runSimulation);
             document.getElementById('iterations').addEventListener('change', runSimulation);
@@ -1717,11 +1586,9 @@
                 updateAll();
             });
 
-            // Panel de control de fuga de datos
             document.getElementById('leakSoftware').addEventListener('change', updateLeakPanel);
             document.getElementById('leakNode').addEventListener('change', updateLeakPanel);
 
-            // Restaurar valores por defecto
             document.getElementById('btnDefaults').addEventListener('click', () => {
                 SOFTWARES.forEach(s => {
                     const g = id => document.getElementById(id);
@@ -1741,15 +1608,12 @@
                 runSimulation();
             });
 
-            // Selectores de gráfico
             document.getElementById('histSoftware').addEventListener('change', e => updateChartHist(e.target.value));
             document.getElementById('sensSoftware').addEventListener('change', e => updateChartSens(e.target.value));
 
-            // Exportaciones
             document.getElementById('btnCsv').addEventListener('click', exportCsv);
             document.getElementById('btnPdf').addEventListener('click', exportPdf);
 
-            // Tabla: orden y filtros
             document.querySelectorAll('.hist-table thead th').forEach(th => {
                 th.addEventListener('click', () => {
                     const key = th.dataset.key;
@@ -1767,7 +1631,6 @@
                 renderTable();
             });
 
-            // Recalcular alertas y sensibilidad al cambiar parámetros
             SOFTWARES.forEach(s => {
                 ['lambda', 'duracion', 'alpha', 'margen', 'lmin', 'lmax'].forEach(param => {
                     document.getElementById('p-' + s.key + '-' + param).addEventListener('change', () => {
@@ -1786,7 +1649,6 @@
                 return;
             }
 
-            // Construcción de la interfaz
             populateSelects();
             buildCards();
             buildParams();
@@ -1801,13 +1663,11 @@
             buildLeakChart();
             loadRealHistory();
 
-            // Recologar gráficos cuando darkmode.js cambie el tema
             if (typeof MutationObserver !== 'undefined') {
                 new MutationObserver(() => updateChartTheme())
                     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
             }
 
-            // Simulación inicial con los valores por defecto
             runSimulation();
         }
 
@@ -1817,4 +1677,5 @@
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
     <script src="{{ url_for('static', filename='js/session.js') }}"></script>
 </body>
+
 </html>

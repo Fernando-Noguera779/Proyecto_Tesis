@@ -140,7 +140,7 @@
                     </div>
                 </div>
 
-                <!-- ── Formulario de edición ────────────────────────────── -->
+                <!-- ── Formularios de edición ──────────────────────────── -->
                 <div class="col-md-8">
                     <div class="glass-card mb-4">
                         <h5 class="fw-bold mb-4"><i class="fas fa-edit me-2 text-primary"></i>Nombre del producto</h5>
@@ -189,9 +189,114 @@
                             </button>
                         </form>
                     </div>
-                </div>
-            </div>
-        </div>
+
+                    <!-- ═══════════════════════════════════════════════════════
+                         API REST SLURM
+                    ═══════════════════════════════════════════════════════ -->
+                    <div class="glass-card mt-4">
+                        <h5 class="fw-bold mb-3">
+                            <i class="fas fa-plug me-2 text-primary"></i>API REST de SLURM
+                        </h5>
+                        <p class="text-muted small mb-4">
+                            Canal firmado (HMAC-SHA256) por el cual el clúster NIDTEC envía sus datos
+                            a este servidor. La clave se configura como variable de entorno en ambos extremos.
+                        </p>
+
+                        <!-- Estado del último push -->
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-4">
+                                <div class="p-3 rounded" style="background:rgba(99,102,241,0.06);border:1px solid rgba(99,102,241,0.15);">
+                                    <p class="text-muted small mb-1 text-uppercase fw-bold" style="font-size:0.7rem;letter-spacing:.5px;">Último push</p>
+                                    <p class="fw-bold mb-0" id="lastPushValue">
+                                        {% if slurm_status and slurm_status.last_push %}
+                                            {{ slurm_status.last_push.strftime('%d/%m/%Y %H:%M:%S') }}
+                                        {% else %}
+                                            Sin datos
+                                        {% endif %}
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="p-3 rounded" style="background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.15);">
+                                    <p class="text-muted small mb-1 text-uppercase fw-bold" style="font-size:0.7rem;letter-spacing:.5px;">IP de origen</p>
+                                    <p class="fw-bold mb-0" id="lastIpValue">
+                                        {{ slurm_status.ip_origen if slurm_status and slurm_status.ip_origen else '—' }}
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <div class="p-3 rounded" style="background:rgba(245,158,11,0.06);border:1px solid rgba(245,158,11,0.15);">
+                                    <p class="text-muted small mb-1 text-uppercase fw-bold" style="font-size:0.7rem;letter-spacing:.5px;">Registros recibidos</p>
+                                    <p class="fw-bold mb-0" id="lastCountValue">
+                                        {{ slurm_status.total_recibidos if slurm_status else 0 }}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Indicador de frescura -->
+                        <div class="alert d-flex align-items-center gap-3 py-2 px-3 mb-3"
+                             id="freshnessAlert"
+                             style="background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.15);">
+                            <i class="fas fa-circle-notch fa-spin" id="freshnessIcon"></i>
+                            <span class="small" id="freshnessText">Verificando estado de sincronización…</span>
+                        </div>
+
+                        <!-- Endpoint público -->
+                        <div class="mb-3">
+                            <label class="form-label small fw-bold">Endpoint de recepción</label>
+                            <div class="input-group">
+                                <input type="text" class="form-control form-control-premium"
+                                       value="{{ request.url_root.rstrip('/') }}/api/slurm/push"
+                                       readonly id="endpointUrl">
+                                <button class="btn btn-outline-secondary" type="button"
+                                        onclick="navigator.clipboard.writeText(document.getElementById('endpointUrl').value);this.innerHTML='<i class=\'fas fa-check\'></i>';">
+                                    <i class="fas fa-copy"></i>
+                                </button>
+                            </div>
+                            <div class="form-text">
+                                Configurá este endpoint en el script del clúster (<code>push_to_web.py</code>).
+                            </div>
+                        </div>
+
+                        <!-- Rotar clave HMAC -->
+                        <hr class="opacity-25">
+                        <p class="small text-muted mb-2">
+                            <i class="fas fa-shield-halved me-1 text-warning"></i>
+                            <strong>Rotar clave HMAC</strong> — genera una clave nueva. Deberás copiarla
+                            al clúster inmediatamente. La clave anterior dejará de funcionar.
+                        </p>
+                        <form method="POST" action="/configuracion/rotar-clave-slurm"
+                              onsubmit="return confirm('¿Generar una nueva clave HMAC? El clúster dejará de poder enviar datos hasta que actualices su configuración.');">
+                            <button type="submit" class="btn btn-outline-warning">
+                                <i class="fas fa-rotate me-1"></i> Rotar clave HMAC
+                            </button>
+                        </form>
+
+                        {% if nueva_clave %}
+                        <div class="alert alert-warning mt-3 mb-0">
+                            <p class="fw-bold small mb-2">
+                                <i class="fas fa-key me-1"></i> Clave generada — copiala AHORA (no se mostrará de nuevo):
+                            </p>
+                            <div class="input-group">
+                                <input type="text" class="form-control font-monospace"
+                                       value="{{ nueva_clave }}" readonly id="newKeyValue">
+                                <button class="btn btn-warning" type="button"
+                                        onclick="navigator.clipboard.writeText(document.getElementById('newKeyValue').value);">
+                                    <i class="fas fa-copy"></i>
+                                </button>
+                            </div>
+                            <p class="small mt-2 mb-0">
+                                Guardala en el clúster como variable de entorno
+                                <code>SLURM_HMAC_SECRET</code> y reiniciá el cron del push.
+                            </p>
+                        </div>
+                        {% endif %}
+                    </div>
+
+                </div><!-- /col-md-8 -->
+            </div><!-- /row -->
+        </div><!-- /container-fluid -->
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
@@ -216,6 +321,60 @@
                 };
                 reader.readAsDataURL(file);
             });
+        })();
+
+        // ── Chequeo en vivo del estado del último push SLURM ──────────
+        (function () {
+            function checkFreshness() {
+                fetch('/api/slurm/status', { credentials: 'same-origin' })
+                    .then(r => r.ok ? r.json() : Promise.reject(r.status))
+                    .then(data => {
+                        const alert = document.getElementById('freshnessAlert');
+                        const icon  = document.getElementById('freshnessIcon');
+                        const text  = document.getElementById('freshnessText');
+                        if (!alert) return;
+
+                        if (!data.ok || !data.last_push) {
+                            alert.style.background = 'rgba(239,68,68,0.08)';
+                            alert.style.borderColor = 'rgba(239,68,68,0.25)';
+                            icon.className = 'fas fa-exclamation-triangle text-danger';
+                            text.innerHTML = '<strong>Sin datos recibidos.</strong> El clúster aún no envió ningún snapshot.';
+                            return;
+                        }
+
+                        const min = Math.floor(data.segundos_desde_ultimo_push / 60);
+                        let color, iconCls, mensaje;
+
+                        if (min < 10) {
+                            color = 'rgba(16,185,129,0.08)'; iconCls = 'fas fa-check-circle text-success';
+                            mensaje = `<strong>Sincronizado.</strong> Último push hace ${min} min.`;
+                        } else if (min < 60) {
+                            color = 'rgba(245,158,11,0.08)'; iconCls = 'fas fa-clock text-warning';
+                            mensaje = `<strong>Retrasado.</strong> Último push hace ${min} min. Revisá el cron del clúster.`;
+                        } else {
+                            color = 'rgba(239,68,68,0.08)'; iconCls = 'fas fa-exclamation-triangle text-danger';
+                            mensaje = `<strong>Desincronizado.</strong> Último push hace ${Math.floor(min/60)} h. El clúster no está reportando.`;
+                        }
+
+                        alert.style.background = color;
+                        icon.className = iconCls;
+                        text.innerHTML = mensaje;
+
+                        const pushEl = document.getElementById('lastPushValue');
+                        const ipEl   = document.getElementById('lastIpValue');
+                        const countEl= document.getElementById('lastCountValue');
+                        if (pushEl && data.last_push_fmt) pushEl.textContent = data.last_push_fmt;
+                        if (ipEl && data.ip_origen) ipEl.textContent = data.ip_origen;
+                        if (countEl && data.total_recibidos !== undefined) countEl.textContent = data.total_recibidos;
+                    })
+                    .catch(() => {
+                        const text = document.getElementById('freshnessText');
+                        if (text) text.innerHTML = '<span class="text-muted">No se pudo consultar el estado (¿servidor caído?).</span>';
+                    });
+            }
+
+            checkFreshness();
+            setInterval(checkFreshness, 60000);
         })();
     </script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>

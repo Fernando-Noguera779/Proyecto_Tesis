@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
     <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <style>
         .modal-content.premium { border-radius: 16px; border: 1px solid rgba(255,255,255,0.1); }
         .ac-detail-row {
@@ -25,6 +26,7 @@
             padding: 0.75rem; font-size: 0.72rem; white-space: pre-wrap;
             margin-bottom: 0;
         }
+        .chart-box { position: relative; height: 220px; }
     </style>
 </head>
 
@@ -56,37 +58,17 @@
         {% endif %}
 
         <div class="navbar-nav-group">
-            <a href="/dashboard" class="navbar-link">
-                <i class="fas fa-chart-line"></i><span>Resumen</span>
-            </a>
-            <a href="/noticias" class="navbar-link">
-                <i class="fas fa-newspaper"></i><span>Noticias</span>
-            </a>
-            <a href="/proyectos" class="navbar-link active">
-                <i class="fas fa-project-diagram"></i><span>Proyectos</span>
-            </a>
-            <a href="/recursos" class="navbar-link">
-                <i class="fas fa-server"></i><span>Recursos</span>
-            </a>
-            <a href="/solicitud" class="navbar-link">
-                <i class="fas fa-file-alt"></i><span>Solicitud</span>
-            </a>
-            <a href="/perfil" class="navbar-link">
-                <i class="fas fa-user"></i><span>Perfil</span>
-            </a>
+            <a href="/dashboard" class="navbar-link"><i class="fas fa-chart-line"></i><span>Resumen</span></a>
+            <a href="/noticias" class="navbar-link"><i class="fas fa-newspaper"></i><span>Noticias</span></a>
+            <a href="/proyectos" class="navbar-link active"><i class="fas fa-project-diagram"></i><span>Proyectos</span></a>
+            <a href="/recursos" class="navbar-link"><i class="fas fa-server"></i><span>Recursos</span></a>
+            <a href="/solicitud" class="navbar-link"><i class="fas fa-file-alt"></i><span>Solicitud</span></a>
+            <a href="/perfil" class="navbar-link"><i class="fas fa-user"></i><span>Perfil</span></a>
             {% if is_admin %}
-            <a href="/usuarios" class="navbar-link">
-                <i class="fas fa-users"></i><span>Usuarios</span>
-            </a>
-            <a href="/cargar-csv" class="navbar-link">
-                <i class="fas fa-file-csv"></i><span>Gestionar Solicitudes</span>
-            </a>
-            <a href="/analisis_predictivo" class="navbar-link">
-                <i class="fas fa-brain"></i><span>Análisis Predictivo</span>
-            </a>
-            <a href="/configuracion" class="navbar-link">
-                <i class="fas fa-cog"></i><span>Configuración</span>
-            </a>
+            <a href="/usuarios" class="navbar-link"><i class="fas fa-users"></i><span>Usuarios</span></a>
+            <a href="/cargar-csv" class="navbar-link"><i class="fas fa-file-csv"></i><span>Gestionar Solicitudes</span></a>
+            <a href="/analisis_predictivo" class="navbar-link"><i class="fas fa-brain"></i><span>Análisis Predictivo</span></a>
+            <a href="/configuracion" class="navbar-link"><i class="fas fa-cog"></i><span>Configuración</span></a>
             {% endif %}
         </div>
 
@@ -99,18 +81,23 @@
 
     <main class="main-content">
         <div class="top-bar">
-            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
-                <i class="fas fa-moon"></i>
-            </button>
+            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema"><i class="fas fa-moon"></i></button>
             {% include '_notificaciones.html' %}
-            <a href="/logout" class="top-bar-btn logout" title="Salir">
-                <i class="fas fa-sign-out-alt"></i>
-            </a>
+            <a href="/logout" class="top-bar-btn logout" title="Salir"><i class="fas fa-sign-out-alt"></i></a>
         </div>
-        <header class="d-flex justify-content-between align-items-center mb-4">
+
+        <!-- ═══════════════════════════════════════════════════════════════
+             Banner de frescura del snapshot SLURM (solo admins)
+        ═══════════════════════════════════════════════════════════════ -->
+        {% if is_admin %}
+        <div id="slurmFreshness" class="mb-3"></div>
+        {% endif %}
+
+        <!-- ── Header ─────────────────────────────────────────────── -->
+        <header class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
             <div>
-                <h2 class="fw-bold">Proyectos de Investigación</h2>
-                <p class="text-muted mb-0">Cada proyecto se gestiona como un <strong>Account</strong> de Slurm sobre el pool común de recursos: asociaciones, QOS (límites TRES) y FairShare</p>
+                <h2 class="fw-bold mb-1">Proyectos de Investigación</h2>
+                <p class="text-muted mb-0 small">Cada proyecto se gestiona como un <strong>Account</strong> de Slurm sobre el pool común de recursos: asociaciones, QOS (límites TRES) y FairShare. Las solicitudes aprobadas generan la entidad <strong>Jobs</strong>.</p>
             </div>
             <div class="d-flex align-items-center gap-2">
                 <a href="/solicitud" class="btn btn-primary btn-sm d-flex align-items-center gap-2">
@@ -123,7 +110,7 @@
             </div>
         </header>
 
-        <!-- ── Consumo real del clúster (Slurm Accounting) ─────────────── -->
+        <!-- ── KPIs del clúster ──────────────────────────────────── -->
         <div class="row g-3 mb-4">
             <div class="col-md-3">
                 <div class="glass-card h-100 py-3 px-3 text-center">
@@ -151,7 +138,7 @@
             </div>
         </div>
 
-        <!-- Modelo de contabilización Slurm Accounting -->
+        <!-- ── Modelo de contabilización ─────────────────────────── -->
         <div class="row g-3 mb-4">
             <div class="col-md-4">
                 <div class="glass-card h-100 py-3 px-3">
@@ -182,49 +169,83 @@
             </div>
         </div>
 
+        <!-- ── Gráficos SLURM ────────────────────────────────────── -->
+        <div class="row g-3 mb-4">
+            <div class="col-md-6">
+                <div class="glass-card h-100 py-3 px-3">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-chart-area me-2 text-primary"></i>Consumo mensual CPU-h / GPU-h</h6>
+                    <div class="chart-box"><canvas id="chartMonthly"></canvas></div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="glass-card h-100 py-3 px-3">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-cubes me-2 text-info"></i>Jobs por software</h6>
+                    <div class="chart-box"><canvas id="chartSoftware"></canvas></div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="glass-card h-100 py-3 px-3">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-server me-2 text-warning"></i>CPU-h por nodo</h6>
+                    <div class="chart-box"><canvas id="chartNodes"></canvas></div>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="glass-card h-100 py-3 px-3">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-layer-group me-2 text-success"></i>Jobs por partición</h6>
+                    <div class="chart-box"><canvas id="chartPartition"></canvas></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ── Jerarquía sacctmgr ────────────────────────────────── -->
         <details class="glass-card p-3 mb-4">
             <summary class="small fw-bold" style="cursor:pointer;">
                 <i class="fas fa-terminal me-2 text-primary"></i>Jerarquía de contabilización e implementación (sacctmgr)
             </summary>
             <pre class="mb-2 mt-3 small" style="white-space:pre;font-family:'Courier New',monospace;">CLUSTER NIDTEC  (particiones por tipo de recurso: normal · gpu)
- │
- ├── Account: proyecto_arasy          FairShare=50   QOS: cpu=64, gres/gpu=2
- │      └── Association: investigador_responsable → usuario1..n
- ├── Account: proyecto_websec         FairShare=30   QOS: cpu=48, gres/gpu=1
- │      └── Association: ...
- └── Account: docencia                FairShare=20   QOS: cpu=32</pre>
+ |
+ +-- Account: proyecto_arasy          FairShare=50   QOS: cpu=64, gres/gpu=2
+ |      +-- Association: investigador_responsable -> usuario1..n
+ +-- Account: proyecto_websec         FairShare=30   QOS: cpu=48, gres/gpu=1
+ |      +-- Association: ...
+ +-- Account: docencia                FairShare=20   QOS: cpu=32</pre>
             <hr class="opacity-25 my-2">
-            <pre class="mb-0 small" style="font-family:'Courier New',monospace;"># Creación del Account (proyecto) y sus asociaciones
+            <pre class="mb-0 small" style="font-family:'Courier New',monospace;"># Creacion del Account (proyecto) y sus asociaciones
 sacctmgr add account proyecto_arasy Description="Proyecto ARASY"
 sacctmgr add user usuario1 Account=proyecto_arasy
 
-# Límites simultáneos (QOS con TRES) y participación (FairShare)
+# Limites simultaneos (QOS con TRES) y participacion (FairShare)
 sacctmgr add qos qos_arasy set GrpTRES=cpu=64,gres/gpu=2 MaxWall=07-00:00:00
 sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
 
 # El usuario contabiliza contra su proyecto: sbatch --account=proyecto_arasy trabajo.sh
-# Informes de utilización: sreport cluster AccountUtilizationByUser Start=... End=...</pre>
+# Informes de utilizacion: sreport cluster AccountUtilizationByUser Start=... End=...</pre>
         </details>
 
-        <div class="glass-card p-0 overflow-hidden">
+        <!-- ── Tabla Accounts (Proyectos) — 9 columnas ────────────── -->
+        <div class="glass-card p-0 overflow-hidden mb-4">
+            <div class="px-3 pt-3 pb-2">
+                <h6 class="fw-bold mb-0"><i class="fas fa-sitemap me-2 text-primary"></i>Accounts (Proyectos aprobados)
+                    <span class="badge bg-primary bg-opacity-10 text-primary ms-1">{{ proyectos|length }}</span>
+                </h6>
+            </div>
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0 custom-table">
                     <thead>
                         <tr>
                             <th class="ps-4">Account (Proyecto)</th>
                             <th>Association</th>
-                            <th>QOS · Límites TRES</th>
+                            <th>QOS · Limites TRES</th>
                             <th>FairShare</th>
                             <th>Consumo real <span class="text-muted fw-normal">(CPU-h · GPU-h)</span></th>
-                            <th>Partición</th>
+                            <th>Particion</th>
                             <th>Estado</th>
-                            <th>Finalización</th>
+                            <th>Finalizacion</th>
                             <th class="text-end pe-4">Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for p in proyectos %}
-                        {# ── Política de contabilización derivada del proyecto ── #}
                         {% set shares = [50, 30, 20] %}
                         {% set share = shares[loop.index0 % 3] %}
                         {% set cpu_lim = 64 if share == 50 else (48 if share == 30 else 32) %}
@@ -237,7 +258,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <td class="ps-4">
                                 <div class="d-flex flex-column">
                                     <span class="fw-bold text-dark">{{ p.nombre }}</span>
-                                    <span class="text-muted text-xs"><i class="fas fa-folder-tree me-1"></i>{{ acct }} · ID PRJ-00{{ p.id }}</span>
+                                    <span class="text-muted text-xs"><i class="fas fa-folder-tree me-1"></i>{{ acct }} · ID PRJ-{{ '%03d'|format(p.id) }}</span>
                                 </div>
                             </td>
                             <td>
@@ -280,11 +301,11 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                                 </div>
                                 {% set rat = ((p.real.share_cpu / share * 100) if share else 0) %}
                                 {% if rat < 120 %}
-                                <span class="badge bg-success bg-opacity-10 text-success-emphasis" title="Commit del clúster usado por este account vs su peso de prioridad">
+                                <span class="badge bg-success bg-opacity-10 text-success-emphasis" title="Commit del cluster usado por este account vs su peso de prioridad">
                                     uso {{ p.real.share_cpu }}% · share {{ share }}%
                                 </span>
                                 {% elif rat < 180 %}
-                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis" title="El account consume más que su participación declarada">
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis" title="El account consume mas que su participacion declarada">
                                     uso {{ p.real.share_cpu }}% &gt; share {{ share }}%
                                 </span>
                                 {% else %}
@@ -311,18 +332,92 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <td class="text-end pe-4">
                                 <button class="btn btn-outline-primary btn-sm border-0 bg-primary bg-opacity-10"
                                     data-bs-toggle="modal" data-bs-target="#modalAcct{{ p.id }}"
-                                    title="Ver Detalles del Project">
+                                    title="Ver Detalles del Account">
                                     <i class="fas fa-eye"></i>
                                 </button>
                             </td>
                         </tr>
+                        {% else %}
+                        <tr><td colspan="9" class="text-center text-muted py-4">No hay proyectos aprobados como accounts.</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
         </div>
 
-        <!-- ── Consumo real por investigador / account (Slurm) ────────── -->
+        <!-- ── Jobs = Proyectos (entidad Jobs del volcado Slurm) ─── -->
+        <div class="glass-card p-0 overflow-hidden mb-4">
+            <div class="px-3 pt-3 pb-2">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h6 class="fw-bold mb-0"><i class="fas fa-tasks me-2 text-primary"></i>Jobs (entidad Jobs)
+                        <span class="badge bg-primary bg-opacity-10 text-primary ms-1">{{ real_jobs|length }}</span>
+                    </h6>
+                    <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>El dump <code>slurm_acct_db.sql</code> es un ejemplo del formato de contabilizacion; los jobs reales se asocian a los accounts/proyectos</span>
+                </div>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 custom-table">
+                    <thead>
+                        <tr>
+                            <th class="ps-3">Job ID</th>
+                            <th>Nombre</th>
+                            <th>Usuario Unix</th>
+                            <th>Account</th>
+                            <th>Particion</th>
+                            <th>Estado</th>
+                            <th>CPUs</th>
+                            <th>GPU</th>
+                            <th>Nodo</th>
+                            <th>Inicio</th>
+                            <th class="text-end pe-3">Tiempo</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for j in real_jobs %}
+                        {% set acc = j.account if j.account and j.account != 'NULL' else 'default' %}
+                        <tr class="table-row-hover">
+                            <td class="ps-3"><code>{{ j.jobid }}</code></td>
+                            <td class="text-muted small">{{ j.name }}</td>
+                            <td><code>{{ j.user }}</code></td>
+                            <td>
+                                {% if acc == 'default' %}
+                                <span class="badge bg-info bg-opacity-10 text-info-emphasis" title="Usuarios Unix creados por el Administrador (ej. fnoguera)">{{ acc }}</span>
+                                {% elif acc == 'nidtec' %}
+                                <span class="badge bg-primary bg-opacity-10 text-primary" title="ccappo - Administrador del cluster">{{ acc }}</span>
+                                {% elif acc == 'root' %}
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis" title="Cuenta de sistema / administracion">{{ acc }}</span>
+                                {% else %}
+                                <span class="badge bg-secondary bg-opacity-10 text-secondary">{{ acc }}</span>
+                                {% endif %}
+                            </td>
+                            <td><span class="badge bg-secondary bg-opacity-10 text-secondary">{{ j.partition }}</span></td>
+                            <td>
+                                {% set st = j.state|upper %}
+                                {% if st == 'COMPLETED' %}
+                                <span class="badge bg-success bg-opacity-10 text-success-emphasis">{{ j.state }}</span>
+                                {% elif st in ('RUNNING', 'COMPLETING') %}
+                                <span class="badge bg-info bg-opacity-10 text-info-emphasis">{{ j.state }}</span>
+                                {% elif st in ('PENDING', 'PRIORITY', 'QOSGRPCRES') %}
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis">{{ j.state }}</span>
+                                {% else %}
+                                <span class="badge bg-danger bg-opacity-10 text-danger-emphasis">{{ j.state }}</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ j.cpus }}</td>
+                            <td>{{ j.gpu if j.gpu else '—' }}</td>
+                            <td class="text-muted small">{{ j.node }}</td>
+                            <td class="text-muted small">{{ j.start }}</td>
+                            <td class="text-end pe-3 text-muted small">{{ j.time }}</td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="11" class="text-center text-muted py-4">Sin jobs en el volcado Slurm.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- ── Consumo real por investigador (Slurm) ─────────────── -->
         <div class="glass-card p-3 mb-4">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                 <h6 class="fw-bold mb-0"><i class="fas fa-user-tie me-2 text-primary"></i>Consumo real por investigador
@@ -338,7 +433,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <th>CPU-h</th>
                             <th>GPU-h</th>
                             <th>Mem GB-h</th>
-                            <th class="text-end pe-2">% del clúster</th>
+                            <th class="text-end pe-2">% del cluster</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -387,12 +482,12 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
 
         <p class="text-muted small mt-3 mb-0">
             <i class="fas fa-circle-info me-1"></i>
-            Los límites QOS/FairShare mostrados corresponden a la política por defecto aplicada al aprobar cada solicitud.
-            Al alcanzar un límite <code>GrpTRES</code>, los trabajos no se rechazan: quedan en cola (<code>squeue</code>) con razones como
+            Los limites QOS/FairShare mostrados corresponden a la politica por defecto aplicada al aprobar cada solicitud.
+            Al alcanzar un limite <code>GrpTRES</code>, los trabajos no se rechazan: quedan en cola (<code>squeue</code>) con razones como
             <code>QOSGrpCpuLimit</code> o <code>QOSGrpGRES</code>.
         </p>
 
-        <!-- ── Modales de detalle por Account ─────────────────────────── -->
+        <!-- ── Modales de detalle por Account ─────────────────────── -->
         {% for p in proyectos %}
         {% set shares = [50, 30, 20] %}
         {% set share = shares[loop.index0 % 3] %}
@@ -414,7 +509,6 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
                     </div>
                     <div class="modal-body p-4">
-                        <!-- Resumen del Account -->
                         <div class="ac-detail-row">
                             <span class="ac-detail-label">Account</span>
                             <span class="ac-detail-value"><code>{{ acct }}</code></span>
@@ -428,7 +522,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <span class="ac-detail-value"><code>{{ qos }}</code></span>
                         </div>
                         <div class="ac-detail-row">
-                            <span class="ac-detail-label">GrpTRES (límite simultáneo)</span>
+                            <span class="ac-detail-label">GrpTRES (limite simultaneo)</span>
                             <span class="ac-detail-value">cpu={{ cpu_lim }}{% if es_gpu %}, gres/gpu={{ gpu_lim }}{% endif %}</span>
                         </div>
                         <div class="ac-detail-row">
@@ -440,7 +534,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <span class="ac-detail-value">{{ share }}%</span>
                         </div>
                         <div class="ac-detail-row">
-                            <span class="ac-detail-label">Partición</span>
+                            <span class="ac-detail-label">Particion</span>
                             <span class="ac-detail-value"><code>{{ particion }}</code></span>
                         </div>
                         <div class="ac-detail-row">
@@ -452,19 +546,18 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <span class="ac-detail-value">{{ p.estado }}</span>
                         </div>
                         <div class="ac-detail-row">
-                            <span class="ac-detail-label">Finalización</span>
+                            <span class="ac-detail-label">Finalizacion</span>
                             <span class="ac-detail-value">{{ p.fecha_fin }}</span>
                         </div>
 
-                        <!-- Consumo real asociado al investigador del account -->
                         <hr class="opacity-25 my-3">
                         <p class="small fw-bold text-uppercase mb-2" style="letter-spacing:0.08em;color:#94a3b8">
                             <i class="fas fa-chart-bar me-1"></i>Consumo real (Slurm Accounting)
                         </p>
                         {% if p.real.cpu_h == 0 and p.real.jobs == 0 %}
-                        <p class="text-muted small mb-0">No se encontró consumo registrado para este investigador
+                        <p class="text-muted small mb-0">No se encontro consumo registrado para este investigador
                             (<code>{{ p.real.username }}</code>) en el volcado <code>slurm_acct_db.sql</code>.
-                            Revise que el correo del solicitante corresponda al usuario Unix del clúster.</p>
+                            Revise que el correo del solicitante corresponda al usuario Unix del cluster.</p>
                         {% else %}
                         <div class="ac-detail-row">
                             <span class="ac-detail-label">Usuario Unix asociado</span>
@@ -487,7 +580,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <span class="ac-detail-value">{{ "{:,.0f}".format(p.real.mem_gb_h) }}</span>
                         </div>
                         <div class="ac-detail-row">
-                            <span class="ac-detail-label">Participación del cluster</span>
+                            <span class="ac-detail-label">Participacion del cluster</span>
                             <span class="ac-detail-value">{{ p.real.share_cpu }}% del CPU-h total</span>
                         </div>
                         {% set rat = ((p.real.share_cpu / share * 100) if share else 0) %}
@@ -495,9 +588,9 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <span class="ac-detail-label">Consumo vs FairShare asignado ({{ share }}%)</span>
                             <span class="ac-detail-value">
                                 {% if rat < 120 %}
-                                <span class="badge bg-success bg-opacity-10 text-success-emphasis">dentro de participación</span>
+                                <span class="badge bg-success bg-opacity-10 text-success-emphasis">dentro de participacion</span>
                                 {% elif rat < 180 %}
-                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis">por encima de participación</span>
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis">por encima de participacion</span>
                                 {% else %}
                                 <span class="badge bg-danger bg-opacity-10 text-danger-emphasis">sobreconsumo — revisar QOS / FairShare</span>
                                 {% endif %}
@@ -505,10 +598,9 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         </div>
                         {% endif %}
 
-                        <!-- Comandos de implementación -->
                         <hr class="opacity-25 my-3">
                         <p class="small fw-bold text-uppercase mb-2" style="letter-spacing:0.08em;color:#94a3b8">
-                            <i class="fas fa-terminal me-1"></i>Comandos de implementación
+                            <i class="fas fa-terminal me-1"></i>Comandos de implementacion
                         </p>
                         <pre class="ac-code">sacctmgr add account {{ acct }} Description="{{ p.nombre }}"
 sacctmgr add qos {{ qos }} set GrpTRES=cpu={{ cpu_lim }}{% if es_gpu %},gres/gpu={{ gpu_lim }}{% endif %} MaxWall={{ maxwall }}
@@ -517,7 +609,7 @@ sacctmgr add user {{ p.investigador|lower|replace(' ', '_') }} Account={{ acct }
 
 # Enviar trabajo contra este proyecto:
 sbatch --account={{ acct }} --qos={{ qos }} trabajo.sh
-# Informes de utilización:
+# Informes de utilizacion:
 sreport cluster AccountUtilizationByUser Account={{ acct }} Start=2026-01-01 End=2026-12-31</pre>
                     </div>
                 </div>
@@ -528,6 +620,149 @@ sreport cluster AccountUtilizationByUser Account={{ acct }} Start=2026-01-01 End
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
+
+    <!-- ── Charts SLURM ────────────────────────────────────────── -->
+    <script>
+    (function(){
+        const accent = '#6366f1';
+        const gpu    = '#22d3ee';
+        const bg     = function(c, a){ return c + Math.round(a*255).toString(16).padStart(2,'0'); };
+
+        /* ── 1. Consumo mensual CPU-h / GPU-h ─────────────────────── */
+        const mc = document.getElementById('chartMonthly');
+        if(mc && mc.getContext){
+            const md = {{ chart_monthly|tojson }};
+            new Chart(mc.getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: md.labels,
+                    datasets: [
+                        { label: 'CPU-h',  data: md.cpu_h, backgroundColor: bg(accent,0.85), borderRadius: 4 },
+                        { label: 'GPU-h',  data: md.gpu_h, backgroundColor: bg(gpu,0.85),    borderRadius: 4 },
+                    ]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { position: 'top', labels: { boxWidth: 12, padding: 8, font:{size:11} } } },
+                    scales: {
+                        x: { grid:{display:false}, ticks:{font:{size:10}} },
+                        y: { beginAtZero:true, ticks:{font:{size:10}}, grid:{color:'rgba(0,0,0,0.05)'} }
+                    }
+                }
+            });
+        }
+
+        /* ── 2. Jobs por software ──────────────────────────────────── */
+        const sc = document.getElementById('chartSoftware');
+        if(sc && sc.getContext){
+            const sd = {{ chart_software|tojson }};
+            new Chart(sc.getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: sd.labels,
+                    datasets: [
+                        { label: 'CPU-h', data: sd.cpu_h, backgroundColor: bg(accent,0.75), borderRadius: 3 },
+                        { label: 'GPU-h', data: sd.gpu_h, backgroundColor: bg(gpu,0.75),    borderRadius: 3 },
+                    ]
+                },
+                options: {
+                    indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { position: 'top', labels: { boxWidth: 12, padding: 8, font:{size:11} } } },
+                    scales: {
+                        x: { beginAtZero:true, ticks:{font:{size:10}}, grid:{color:'rgba(0,0,0,0.05)'} },
+                        y: { grid:{display:false}, ticks:{font:{size:10}} }
+                    }
+                }
+            });
+        }
+
+        /* ── 3. CPU-h por nodo ─────────────────────────────────────── */
+        const nc = document.getElementById('chartNodes');
+        if(nc && nc.getContext){
+            const nd = {{ chart_nodes|tojson }};
+            const nodeColors = nd.labels.map(function(n){ return n === 'c4' ? bg('#ef4444',0.75) : bg(accent,0.65); });
+            new Chart(nc.getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: nd.labels,
+                    datasets: [
+                        { label: 'CPU-h', data: nd.cpu_h, backgroundColor: nodeColors, borderRadius: 4 },
+                        { label: 'GPU-h', data: nd.gpu_h, backgroundColor: bg(gpu,0.7), borderRadius: 4 },
+                    ]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { position: 'top', labels: { boxWidth: 12, padding: 8, font:{size:11} } } },
+                    scales: {
+                        x: { grid:{display:false}, ticks:{font:{size:10}} },
+                        y: { beginAtZero:true, ticks:{font:{size:10}}, grid:{color:'rgba(0,0,0,0.05)'} }
+                    }
+                }
+            });
+        }
+
+        /* ── 4. Jobs por particion (doughnut) ──────────────────────── */
+        const pc = document.getElementById('chartPartition');
+        if(pc && pc.getContext){
+            const pd = {{ chart_partitions|tojson }};
+            new Chart(pc.getContext('2d'), {
+                type: 'doughnut',
+                data: {
+                    labels: pd.labels,
+                    datasets: [{
+                        data: pd.jobs,
+                        backgroundColor: [bg(accent,0.8), bg(gpu,0.8), bg('#f59e0b',0.75), bg('#10b981',0.7)],
+                        borderWidth: 0, hoverOffset: 6
+                    }]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false, cutout: '55%',
+                    plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, padding: 10, font:{size:11} } } }
+                }
+            });
+        }
+    })();
+    </script>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         Polling del estado de sincronización del clúster (solo admins)
+    ═══════════════════════════════════════════════════════════════════ -->
+    {% if is_admin %}
+    <script>
+    (function () {
+        function refresh() {
+            fetch('/api/slurm/status', { credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    const box = document.getElementById('slurmFreshness');
+                    if (!box) return;
+
+                    if (!data.ok || !data.last_push) {
+                        box.innerHTML = `<div class="alert alert-danger d-flex align-items-center gap-3 mb-0 py-2 px-3">
+                          <i class="fas fa-exclamation-triangle"></i>
+                          <span class="small"><strong>Sin datos del clúster.</strong> Gráficos SLURM basados en último snapshot conocido.</span>
+                        </div>`;
+                        return;
+                    }
+
+                    const min = Math.floor(data.segundos_desde_ultimo_push / 60);
+                    let cls, icon, msg;
+                    if (min < 10)      { cls='alert-success'; icon='fa-check-circle';       msg=`Gráficos actualizados · hace ${min} min`; }
+                    else if (min < 60) { cls='alert-warning'; icon='fa-clock';               msg=`Gráficos con ${min} min de retraso`; }
+                    else               { cls='alert-danger';  icon='fa-exclamation-triangle';msg=`Gráficos desactualizados · hace ${Math.floor(min/60)} h`; }
+
+                    box.innerHTML = `<div class="alert ${cls} d-flex align-items-center gap-3 mb-0 py-2 px-3">
+                      <i class="fas ${icon}"></i>
+                      <span class="small">${msg}. Origen: <code>${data.ip_origen || '—'}</code>.</span>
+                    </div>`;
+                })
+                .catch(() => {});
+        }
+        refresh();
+        setInterval(refresh, 60000);
+    })();
+    </script>
+    {% endif %}
 </body>
 
 </html>

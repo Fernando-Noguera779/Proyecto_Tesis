@@ -49,6 +49,7 @@ USER_NAMES = {
     1003: 'ccappo', 1004: 'jcolbes', 1009: 'jferreira', 1011: 'ajara',
     1012: 'eyala', 1014: 'jperez', 1015: 'vmartinez', 1019: 'gespinola',
     1020: 'proy_ia_marcas', 1029: 'mcastro', 1033: 'aroman', 0: 'system/slurm',
+    1036: 'rbracho',
 }
 
 NODES = ['c1', 'c2', 'c3', 'c4']

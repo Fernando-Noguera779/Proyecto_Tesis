@@ -253,7 +253,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         {% set es_gpu = (p.id % 3 == 0) %}
                         {% set particion = 'gpu' if es_gpu else 'normal' %}
                         {% set gpu_lim = ((p.id % 4) + 1) if es_gpu else 0 %}
-                        {% set acct = 'proyecto_' ~ (p.nombre|lower|trim|replace('á', 'a')|replace('é', 'e')|replace('í', 'i')|replace('ó', 'o')|replace('ú', 'u')|replace('ñ', 'n')|replace(' ', '_')) %}
+{% set acct = p.acct %}
                         <tr class="table-row-hover">
                             <td class="ps-4">
                                 <div class="d-flex flex-column">
@@ -496,8 +496,8 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
         {% set es_gpu = (p.id % 3 == 0) %}
         {% set particion = 'gpu' if es_gpu else 'normal' %}
         {% set gpu_lim = ((p.id % 4) + 1) if es_gpu else 0 %}
-        {% set acct = 'proyecto_' ~ (p.nombre|lower|trim|replace('á', 'a')|replace('é', 'e')|replace('í', 'i')|replace('ó', 'o')|replace('ú', 'u')|replace('ñ', 'n')|replace(' ', '_')) %}
-        {% set qos = 'qos_' ~ (p.nombre|lower|trim|replace('á', 'a')|replace('é', 'e')|replace('í', 'i')|replace('ó', 'o')|replace('ú', 'u')|replace('ñ', 'n')|replace(' ', '_')) %}
+        {% set acct = p.acct %}
+        {% set qos = 'qos_' ~ acct %}
         <div class="modal fade" id="modalAcct{{ p.id }}" tabindex="-1" aria-hidden="true">
             <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
                 <div class="modal-content glass-card border-0 premium">
@@ -516,6 +516,10 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         <div class="ac-detail-row">
                             <span class="ac-detail-label">Association</span>
                             <span class="ac-detail-value">{{ p.investigador }} → <code>{{ acct }}</code></span>
+                        </div>
+                        <div class="ac-detail-row">
+                            <span class="ac-detail-label">Job</span>
+                            <span class="ac-detail-value"><code>{{ p.job }}</code></span>
                         </div>
                         <div class="ac-detail-row">
                             <span class="ac-detail-label">QOS</span>

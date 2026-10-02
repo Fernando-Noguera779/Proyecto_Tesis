@@ -293,16 +293,33 @@ class SlurmSnapshot(db.Model):
 #   Body: JSON con el snapshot (ver push_to_web.py en el clúster)
 
 def _get_slurm_secret():
-    """Prioridad: variable de entorno > BD (rotada desde UI) > None."""
-    if SLURM_HMAC_SECRET_ENV:
-        return SLURM_HMAC_SECRET_ENV.encode()
+    """Prioridad: BD (clave rotada desde la UI) > variable de entorno.
+
+    La clave rotada desde /configuracion manda sobre SLURM_HMAC_SECRET para
+    que rotar desde la interfaz surta efecto inmediato aunque el servidor
+    tenga la variable exportada. exportá SLURM_HMAC_SECRET vacío ("") si
+    querés que la clave de la BD sea la única fuente.
+    """
     try:
         cfg = get_configuracion()
         if cfg and cfg.slurm_hmac_secret:
             return cfg.slurm_hmac_secret.encode()
     except Exception:
         pass
+    if SLURM_HMAC_SECRET_ENV:
+        return SLURM_HMAC_SECRET_ENV.encode()
     return None
+
+
+def _get_slurm_secret_origen():
+    """Devuelve ('bd' | 'entorno' | None) según de dónde sale la clave activa."""
+    try:
+        cfg = get_configuracion()
+        if cfg and cfg.slurm_hmac_secret:
+            return 'bd'
+    except Exception:
+        pass
+    return 'entorno' if SLURM_HMAC_SECRET_ENV else None
 
 
 def _cleanup_nonces():
@@ -323,8 +340,8 @@ def verify_hmac(f):
         if not secret:
             return jsonify({
                 'error': 'API REST SLURM no inicializada',
-                'detalle': 'Ni SLURM_HMAC_SECRET (env) ni Configuracion.slurm_hmac_secret están definidos. '
-                           'Rote la clave desde /configuracion o exporte la variable de entorno.'
+                'detalle': 'No hay clave HMAC definida. Rotala desde /configuracion '
+                           'o exportá SLURM_HMAC_SECRET en el servidor.'
             }), 503
 
         sig   = request.headers.get('X-Signature', '').strip()
@@ -803,7 +820,12 @@ def nueva_solicitud():
                 <hr>
                 <p style="color:#999;font-size:11px;">CLUSTER NIDTEC — Facultad Politécnica - UNA</p>
             </body></html>"""
-            enviar_correo(nueva.correo_solicitante, asunto, cuerpo)
+            solicitante = db.session.get(Usuario, session['user_id'])
+            destinatario = (nueva.correo_solicitante or '').strip() or (
+                solicitante.correo_electronico if solicitante else None
+            )
+            if destinatario:
+                enviar_correo(destinatario, asunto, cuerpo)
             db.session.commit()
 
             flash('Solicitud enviada correctamente', 'success')
@@ -873,8 +895,8 @@ def aceptar_solicitud(id):
             tipo='ESTADO'
         )
         db.session.add(notif)
-        usuario_sol = db.session.get(Usuario, solicitud.id_usuario_solicitante)
-        if usuario_sol:
+        destinatario = correo_destinatario_solicitud(solicitud)
+        if destinatario:
             cuerpo = f"""
             <html><body style="font-family:Arial,sans-serif;padding:20px">
                 <h2 style="color:#1a3668;">Solicitud ACEPTADA</h2>
@@ -883,7 +905,7 @@ def aceptar_solicitud(id):
                 <p><a href="{url_for('dashboard', _external=True)}" style="display:inline-block;padding:10px 20px;background:#1a3668;color:#fff;text-decoration:none;border-radius:5px;">Ir al panel</a></p>
                 <hr><p style="color:#999;font-size:11px;">CLUSTER NIDTEC — Facultad Politécnica - UNA</p>
             </body></html>"""
-            enviar_correo(usuario_sol.correo_electronico, f'Solicitud ACEPTADA - {solicitud.nombre_proyecto}', cuerpo)
+            enviar_correo(destinatario, f'Solicitud ACEPTADA - {solicitud.nombre_proyecto}', cuerpo)
 
         registrar_historial(
             id_solicitud=solicitud.id_solicitud,
@@ -928,8 +950,8 @@ def rechazar_solicitud(id):
     )
     db.session.add(notif)
     db.session.commit()
-    usuario_sol = db.session.get(Usuario, solicitud.id_usuario_solicitante)
-    if usuario_sol:
+    destinatario = correo_destinatario_solicitud(solicitud)
+    if destinatario:
         cuerpo = f"""
         <html><body style="font-family:Arial,sans-serif;padding:20px">
             <h2 style="color:#1a3668;">Solicitud RECHAZADA</h2>
@@ -937,7 +959,7 @@ def rechazar_solicitud(id):
             <p>Si necesitas más información, contacta con el administrador del sistema.</p>
             <hr><p style="color:#999;font-size:11px;">CLUSTER NIDTEC — Facultad Politécnica - UNA</p>
         </body></html>"""
-        enviar_correo(usuario_sol.correo_electronico, f'Solicitud RECHAZADA - {solicitud.nombre_proyecto}', cuerpo)
+        enviar_correo(destinatario, f'Solicitud RECHAZADA - {solicitud.nombre_proyecto}', cuerpo)
 
     flash(f'Solicitud #{id} rechazada', 'warning')
     return redirect(url_for('dashboard'))
@@ -1451,6 +1473,53 @@ def solicitud_pdf(id):
     response.headers['Content-Disposition'] = f'{disposition}; filename=solicitud_{s.id_solicitud}.pdf'
     return response
 
+_SLURM_ACCENTS = {'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ü': 'u', 'ñ': 'n'}
+
+
+def _slug(texto, max_len=40):
+    s = ''.join(_SLURM_ACCENTS.get(ch, ch) for ch in (texto or '').lower())
+    s = re.sub(r'[^a-z0-9]+', '_', s).strip('_')
+    return s[:max_len].strip('_')
+
+
+def account_de_investigador(nombre_apellido):
+    """Account de Slurm a partir del nombre: inicial + primer apellido.
+
+    'Rodrigo Bracho'                  -> 'rbracho'
+    'Fernando Gustavo Noguera Torres' -> 'fnoguera'
+    'Maria Lopez'                     -> 'mlopez'
+    """
+    partes = [p for p in re.split(r'\s+', (nombre_apellido or '').strip()) if p]
+    if not partes:
+        return 'default'
+    if len(partes) == 1:
+        return _slug(partes[0]) or 'default'
+    return (_slug(partes[0])[:1] + _slug(partes[1])) or 'default'
+
+
+# Palabras vacías que no aportan significado al nombre de un job.
+_STOPWORDS = {
+    'de', 'del', 'la', 'el', 'los', 'las', 'un', 'una', 'unos', 'unas', 'y', 'o', 'u',
+    'en', 'para', 'por', 'con', 'que', 'se', 'al', 'mi', 'su', 'sus', 'lo', 'como',
+    'estoy', 'estamos', 'haciendo', 'hace', 'necesito', 'necesitamos', 'quiero', 'quieren',
+    'donde', 'aqui', 'sistema', 'sistemas', 'web', 'proyecto', 'plataforma', 'aplicacion',
+    'app', 'software', 'desarrollo', 'servicio', 'portal', 'sitio', 'pagina',
+}
+
+
+def job_de_proyecto(nombre_proyecto, max_palabras=2, max_len=24):
+    """Nombre de job simplificado a partir del nombre del proyecto.
+
+    'estoy haciendo un sistema web de carga de barcazas y necesito donde
+     deployar mi sistema' -> 'carga_barcazas'
+    """
+    palabras = re.split(r'[^A-Za-zÁÉÍÓÚÑáéíóúñ]+', (nombre_proyecto or ''))
+    utiles = [p for p in palabras if p and p.lower() not in _STOPWORDS]
+    if not utiles:
+        utiles = [p for p in palabras if p] or ['job']
+    return _slug('_'.join(utiles[:max_palabras]), max_len=max_len) or 'job'
+
+
 @app.route('/proyectos')
 def proyectos():
     if 'user_id' not in session:
@@ -1525,14 +1594,15 @@ def proyectos():
         'jobs': list(part_counts.values()),
     }
     real_by_user = {u['username']: u for u in real_users}
+    real_by_account = {a['account']: a for a in real_accounts}
     tot_cpu_h = sum(u['cpu_h'] for u in real_users) or 1
 
     proyectos_reales = db.session.query(Proyecto).join(SolicitudAprobada).join(Solicitud).all()
-    
+
     db_proyectos = []
     for p in proyectos_reales:
         s = p.solicitud_aprobada.solicitud 
-        
+
         estado_mostrar = 'Activo'
         if s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < datetime.now().date():
             estado_mostrar = 'Finalizado'
@@ -1541,8 +1611,27 @@ def proyectos():
         email = s.correo_solicitante or (s.usuario.correo_electronico if s.usuario else '') or ''
         username = email.split('@')[0].strip().lower()
 
+        acct = account_de_investigador(investigador)
+
+        # El consumo se busca por Account (modelo Slurm) y, si el volcado no
+        # tiene esa cuenta, se cae al usuario Unix como antes.
+        ra = real_by_account.get(acct)
         ru = real_by_user.get(username)
-        if ru:
+        fuente = None
+
+        if ra and ra.get('jobs'):
+            fuente = 'account'
+            real = {
+                'username': investigador,
+                'jobs': ra['jobs'],
+                'gpu_jobs': 0,
+                'cpu_h': ra['cpu_h'],
+                'gpu_h': ra['gpu_h'],
+                'mem_gb_h': ra['mem_gb_h'],
+                'share_cpu': int(ra['cpu_h'] / tot_cpu_h * 100),
+            }
+        elif ru:
+            fuente = 'usuario'
             real = {
                 'username': ru['username'],
                 'jobs': ru['jobs'],
@@ -1560,6 +1649,9 @@ def proyectos():
             'id': s.id_solicitud,
             'nombre': s.nombre_proyecto,
             'investigador': investigador,
+            'acct': acct,
+            'job': job_de_proyecto(s.nombre_proyecto),
+            'origen_consumo': fuente,
             'recursos': s.detalles_mv or 'Recursos asignados',
             'estado': estado_mostrar,
             'fecha_fin': s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else 'N/A',
@@ -1865,6 +1957,21 @@ def enviar_correo(destinatario, asunto, cuerpo_html):
         traceback.print_exc()
         return False
 
+def correo_destinatario_solicitud(solicitud):
+    """Resuelve a quién se avisa sobre una solicitud.
+
+    Prioriza el correo del solicitante y, si falta, cae al correo de la
+    cuenta registrada que hizo el trámite.
+    """
+    if not solicitud:
+        return None
+    correo = (solicitud.correo_solicitante or '').strip()
+    if correo:
+        return correo
+    usuario = db.session.get(Usuario, solicitud.id_usuario_solicitante)
+    return usuario.correo_electronico if usuario else None
+
+
 def get_unread_notifications(user_id):
     """Retorna (unread_count, unread_notifs) para un usuario dado."""
     count = Notificacion.query.filter_by(id_usuario_destino=user_id, leida=False).count()
@@ -1969,7 +2076,10 @@ def configuracion():
                            unread_count=unread_count, unread_notifs=unread_notifs,
                            config=cfg,
                            slurm_status=get_slurm_status(),
-                           nueva_clave=session.pop('_nueva_clave_hmac', None))
+                           slurm_secret_origen=_get_slurm_secret_origen(),
+                           # No se extrae con pop: la clave debe seguir visible
+                           # aunque el administrador recargue la página.
+                           nueva_clave=session.get('_nueva_clave_hmac'))
 
 @app.route('/configuracion/guardar', methods=['POST'])
 def guardar_configuracion():
@@ -2039,6 +2149,19 @@ def rotar_clave_slurm():
     session['_nueva_clave_hmac'] = nueva
     flash('Clave HMAC rotada. Copiala AHORA y actualizá la variable '
           'SLURM_HMAC_SECRET en el clúster. La clave anterior ya no funciona.', 'warning')
+    return redirect(url_for('configuracion'))
+
+
+@app.route('/configuracion/descartar-clave-slurm', methods=['POST'])
+def descartar_clave_slurm():
+    """Oculta la clave HMAC recién rotada. La clave sigue activa en el servidor."""
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    session.pop('_nueva_clave_hmac', None)
+    flash('La clave se ocultó de esta pantalla. Seguí activa en el servidor; '
+          'si no la copiaste, rotala de nuevo.', 'info')
     return redirect(url_for('configuracion'))
 
 

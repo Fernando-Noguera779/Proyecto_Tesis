@@ -105,12 +105,13 @@
                 </a>
                 <div class="glass-card py-2 px-3 d-flex align-items-center">
                     <i class="fas fa-sitemap me-2 text-primary"></i>
-                    <span class="small">{{ proyectos|length }} Accounts Activos</span>
+                    <span class="small">{% if is_admin %}{{ proyectos|length }} Accounts Activos{% else %}{{ proyectos|length }} Tus proyectos{% endif %}</span>
                 </div>
             </div>
         </header>
 
-        <!-- ── KPIs del clúster ──────────────────────────────────── -->
+        <!-- ── KPIs ───────────────────────────────────────────────── -->
+        {% if is_admin %}
         <div class="row g-3 mb-4">
             <div class="col-md-3">
                 <div class="glass-card h-100 py-3 px-3 text-center">
@@ -137,6 +138,34 @@
                 </div>
             </div>
         </div>
+        {% else %}
+        <div class="row g-3 mb-4">
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ "{:,.0f}".format(mis_kpis.cpu_h) }}</div>
+                    <span class="text-muted small">CPU-h de tus proyectos</span>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ "{:,.1f}".format(mis_kpis.gpu_h) }}</div>
+                    <span class="text-muted small">GPU-h de tus proyectos</span>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ mis_kpis.jobs }} jobs</div>
+                    <span class="text-muted small">trabajos contabilizados de tus proyectos</span>
+                </div>
+            </div>
+            <div class="col-md-3">
+                <div class="glass-card h-100 py-3 px-3 text-center">
+                    <div class="fw-bold fs-4 text-primary">{{ mis_kpis.proyectos }}</div>
+                    <span class="text-muted small">proyectos aprobados a tu nombre</span>
+                </div>
+            </div>
+        </div>
+        {% endif %}
 
         <!-- ── Modelo de contabilización ─────────────────────────── -->
         <div class="row g-3 mb-4">
@@ -169,7 +198,8 @@
             </div>
         </div>
 
-        <!-- ── Gráficos SLURM ────────────────────────────────────── -->
+        <!-- ── Gráficos SLURM (solo administradores) ─────────────── -->
+        {% if is_admin %}
         <div class="row g-3 mb-4">
             <div class="col-md-6">
                 <div class="glass-card h-100 py-3 px-3">
@@ -196,6 +226,14 @@
                 </div>
             </div>
         </div>
+        {% else %}
+        <div class="alert alert-info d-flex align-items-center gap-2 mb-4 py-2 px-3">
+            <i class="fas fa-shield-halved"></i>
+            <span class="small">Vista restringida: los KPIs, gráficos y tablas muestran únicamente el
+                <strong>consumo de tus proyectos</strong>. Los indicadores globales del clúster están reservados
+                para administradores.</span>
+        </div>
+        {% endif %}
 
         <!-- ── Jerarquía sacctmgr ────────────────────────────────── -->
         <details class="glass-card p-3 mb-4">
@@ -349,10 +387,14 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
         <div class="glass-card p-0 overflow-hidden mb-4">
             <div class="px-3 pt-3 pb-2">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-                    <h6 class="fw-bold mb-0"><i class="fas fa-tasks me-2 text-primary"></i>Jobs (entidad Jobs)
+                    <h6 class="fw-bold mb-0"><i class="fas fa-tasks me-2 text-primary"></i>{% if is_admin %}Jobs (entidad Jobs){% else %}Tus jobs{% endif %}
                         <span class="badge bg-primary bg-opacity-10 text-primary ms-1">{{ real_jobs|length }}</span>
                     </h6>
+                    {% if is_admin %}
                     <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>El dump <code>slurm_acct_db.sql</code> es un ejemplo del formato de contabilizacion; los jobs reales se asocian a los accounts/proyectos</span>
+                    {% else %}
+                    <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Solo se listan los jobs asociados a los accounts de tus proyectos</span>
+                    {% endif %}
                 </div>
             </div>
             <div class="table-responsive">
@@ -420,9 +462,18 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
         <!-- ── Consumo real por investigador (Slurm) ─────────────── -->
         <div class="glass-card p-3 mb-4">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                {% if is_admin %}
                 <h6 class="fw-bold mb-0"><i class="fas fa-user-tie me-2 text-primary"></i>Consumo real por investigador
                     <span class="badge bg-primary bg-opacity-10 text-primary ms-1">Slurm Accounting</span></h6>
+                {% else %}
+                <h6 class="fw-bold mb-0"><i class="fas fa-user-tie me-2 text-primary"></i>Tu consumo real
+                    <span class="badge bg-primary bg-opacity-10 text-primary ms-1">Slurm Accounting</span></h6>
+                {% endif %}
+                {% if is_admin %}
                 <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Volcado <code>slurm_acct_db.sql</code> · <code>sreport cluster AccountUtilizationByUser</code></span>
+                {% else %}
+                <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Solo el consumo correspondiente a tus usuarios/accounts</span>
+                {% endif %}
             </div>
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0 custom-table">
@@ -462,7 +513,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
 
             <hr class="opacity-25 my-3">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-                <h6 class="fw-bold mb-0"><i class="fas fa-sitemap me-2 text-secondary"></i>Accounts observados en el volcado</h6>
+                <h6 class="fw-bold mb-0"><i class="fas fa-sitemap me-2 text-secondary"></i>{% if is_admin %}Accounts observados en el volcado{% else %}Tus accounts en el volcado{% endif %}</h6>
                 <span class="text-muted small">campo <code>--account=</code> de los jobs</span>
             </div>
             <div class="row g-2">
@@ -625,7 +676,8 @@ sreport cluster AccountUtilizationByUser Account={{ acct }} Start=2026-01-01 End
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
 
-    <!-- ── Charts SLURM ────────────────────────────────────────── -->
+    <!-- ── Charts SLURM (solo administradores) ─────────────────── -->
+    {% if is_admin %}
     <script>
     (function(){
         const accent = '#6366f1';
@@ -727,6 +779,7 @@ sreport cluster AccountUtilizationByUser Account={{ acct }} Start=2026-01-01 End
         }
     })();
     </script>
+    {% endif %}
 
     <!-- ═══════════════════════════════════════════════════════════════════
          Polling del estado de sincronización del clúster (solo admins)

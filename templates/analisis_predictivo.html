@@ -351,8 +351,8 @@
 
             <header class="mb-4 d-flex justify-content-between align-items-start flex-wrap gap-3">
                 <div>
-                    <h2 class="fw-bold"><i class="fas fa-brain me-2 text-primary"></i>Análisis Predictivo · Licencias de Software</h2>
-                    <p class="text-muted mb-0">Predicción de compra de licencias para los nodos C1–C4.</p>
+                    <h2 class="fw-bold"><i class="fas fa-brain me-2 text-primary"></i>Análisis Predictivo · Concurrencia de Software</h2>
+                    <p class="text-muted mb-0">Predicción iterativa del número máximo de ejecuciones simultáneas (slots) por tipo de software, con calibración y validación sin fuga de datos.</p>
                 </div>
                 <div class="d-flex gap-2 flex-wrap">
                     <button id="btnCsv" class="pbtn pbtn-outline no-export" title="Exportar resultados de la simulación">
@@ -547,15 +547,103 @@
     (function () {
         'use strict';
 
-        const SOFTWARES = [
+        // Categorías reales detectadas en el historial SLURM (slurm_data.software_stats)
+        const SW_SEED = {{ sw_config|tojson or '[]' }};
+        const PALETA = ['#0076A8', '#FF6A00', '#FF6F00', '#00599C', '#8B5CF6', '#10B981',
+            '#EC4899', '#3B82F6', '#EF4444', '#14B8A6', '#22C55E', '#F59E0B', '#6366F1', '#64748B'];
+        let colorIdx = 0;
+        function nextColor() { return PALETA[colorIdx++ % PALETA.length]; }
+
+        // Fallback cuando aún no hay historial real (datos sintéticos de ejemplo)
+        const DEFAULT_SOFTWARES = [
             { key: 'matlab',     nombre: 'MATLAB',     color: '#0076A8', def: { lambda: 6.0, duracion: 1.5, alpha: 0.15, margen: 0.20, lmin: 5,  lmax: 20 }, hist: { min: 30, max: 300, cpus: [8, 16, 32],     ram: [16, 32, 64],   gpu: 0.05 } },
             { key: 'ansys',      nombre: 'ANSYS',      color: '#FF6A00', def: { lambda: 3.0, duracion: 4.0, alpha: 0.10, margen: 0.20, lmin: 8,  lmax: 25 }, hist: { min: 90, max: 480, cpus: [16, 32],        ram: [32, 64, 128],  gpu: 0.10 } },
             { key: 'tensorflow', nombre: 'TensorFlow', color: '#FF6F00', def: { lambda: 1.0, duracion: 2.0, alpha: 0.08, margen: 0.20, lmin: 2,  lmax: 10 }, hist: { min: 60, max: 360, cpus: [8, 16],          ram: [8, 16, 32],    gpu: 0.95 } },
             { key: 'cpp',        nombre: 'C++',        color: '#00599C', def: { lambda: 2.0, duracion: 1.0, alpha: 0.05, margen: 0.20, lmin: 4,  lmax: 15 }, hist: { min: 20, max: 180, cpus: [4, 8, 16],        ram: [8, 16, 32],    gpu: 0.0 } }
         ];
+
+        // Lista editable de softwares a analizar.
+        // Si hay categorías reales en la BD se usan esas (calibradas); si no, fallback demo.
+        function buildLista() {
+            if (SW_SEED && SW_SEED.length) {
+                colorIdx = 0;
+                return SW_SEED.map(s => ({
+                    key: s.key || slugKey(s.nombre),
+                    nombre: s.nombre,
+                    color: s.color || nextColor(),
+                    def: Object.assign({ lambda: 2.0, duracion: 2.0, alpha: 0.10, margen: 0.15, lmin: 1, lmax: 10 }, s.def || {}),
+                    hist: s.hist || { min: 30, max: 360, cpus: [8, 16, 32], ram: [16, 32, 64], gpu: 0.10 }
+                }));
+            }
+            return DEFAULT_SOFTWARES.map(s => Object.assign({}, s, {
+                def: Object.assign({}, s.def), hist: Object.assign({}, s.hist)
+            }));
+        }
+
+        function slugKey(nombre) {
+            const k = (nombre || '').toLowerCase().normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_')
+                .replace(/^_+|_+$/g, '');
+            return k || ('sw' + (SOFTWARES.length + 1));
+        }
+
+        function addSoftware(nombre) {
+            nombre = (nombre || '').trim();
+            if (!nombre) return;
+            if (SOFTWARES.some(s => s.nombre.toLowerCase() === nombre.toLowerCase())) return;
+            SOFTWARES.push({
+                key: slugKey(nombre), nombre: nombre, color: nextColor(),
+                def: { lambda: 2.0, duracion: 2.0, alpha: 0.10, margen: 0.20, lmin: 2, lmax: 12 },
+                hist: { min: 30, max: 360, cpus: [8, 16, 32], ram: [16, 32, 64], gpu: 0.10 }
+            });
+            rebuildAll();
+        }
+
+        function removeSoftware(key) {
+            SOFTWARES = SOFTWARES.filter(s => s.key !== key);
+            delete state.results[key];
+            delete state.manual[key];
+            rebuildAll();
+        }
+
+        function rebuildAll() {
+            populateSelects();
+            buildCards();
+            buildParams();
+            buildManual();
+            buildChartCompare();
+            generarHistoricos();
+            renderTable();
+            runSimulation();
+        }
+
+        function updatePasos() {
+            const activoEl = document.getElementById('pasoActivo');
+            const steps = document.querySelectorAll('.paso-item');
+            let activo = 1;
+            if (state.results && Object.keys(state.results).length) activo = 2;
+            if (state.realHist && state.realHist.registros > 0) activo = 3;
+            if (Object.values(state.manual || {}).some(v => v !== null && v !== undefined)) activo = 4;
+            steps.forEach((el, i) => {
+                el.classList.toggle('paso-done', i + 1 < activo);
+                el.classList.toggle('paso-now', i + 1 === activo);
+            });
+            if (activoEl) {
+                activoEl.textContent = {
+                    1: '1 · Elegí los softwares y su demanda',
+                    2: '2 · Simulá 30 días (Monte Carlo) y mirá la recomendación',
+                    3: '3 · Validá con el historial real (backtesting, sin fuga de datos)',
+                    4: '4 · Ajustá fino u otra iteración'
+                }[activo];
+            }
+        }
+
+        let SOFTWARES = buildLista();
         const HORAS = 720;
         const NQ    = 8192;
         const SIGMA_DUR = 0.3;
+        // Tipos vistos en el historial, para "Añadir software" y comentarios de premisa
+        const CATEGORIAS_REALES = SW_SEED.length ? SW_SEED.map(s => s.nombre) : [];
 
         const state = {
             manual: {},
@@ -787,9 +875,10 @@
                     </div>
                     <div class="rec-box">
                         <div class="rec-num" id="rec-${s.key}" style="color:${s.color}">–</div>
-                        <span class="rec-label">licencias recomendadas</span>
+                        <span class="rec-label">ejecuciones simultáneas</span>
                     </div>
                     <div class="range-line" id="range-${s.key}">—</div>
+                    <p class="hint">Tope de concurrencia para dimensionar licencias / cola. Ver "Qué significa".</p>
                     <div class="meta-grid">
                         <div><span>ρ (Erlangs)</span><b id="m-${s.key}-rho">–</b></div>
                         <div><span>Tasa de fuga α</span><b id="m-${s.key}-alpha">–</b></div>
@@ -1282,6 +1371,7 @@
 
             applySpikeMargin();
             updateAll();
+            updatePasos();
         }
 
         function applySpikeMargin() {
@@ -1311,6 +1401,7 @@
             updateChartSens(document.getElementById('sensSoftware').value);
             updateAlertBanner();
             updateChartTheme();
+            updatePasos();
         }
 
         function updateChartTheme() {

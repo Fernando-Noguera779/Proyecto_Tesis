@@ -82,7 +82,7 @@ app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
 SMTP_SERVER = 'smtp.gmail.com'
 SMTP_PORT = 587
 SMTP_USERNAME = 'fernandogustavonogueratorres@gmail.com'
-SMTP_PASSWORD = 'pabqjvymaeqnvhkv'
+SMTP_PASSWORD = 'cdlgegynulgbgitm'
 SMTP_FROM = 'CLUSTER NIDTEC <fernandogustavonogueratorres@gmail.com>'
 
 # ── API REST SLURM: firma HMAC ────────────────────────────────────────
@@ -419,11 +419,14 @@ def get_latest_slurm_data():
 
     if not ultimo or not ultimo.payload:
         try:
-            return (slurm_data.overview(),
-                    slurm_data.job_breakdown(),
-                    slurm_data.monthly_usage())
+            breakdown = slurm_data.job_breakdown()
+            breakdown['accounts'] = slurm_data.account_usage()
+            breakdown['jobs'] = slurm_data.job_queue(limit=60)
+            breakdown['_fuente'] = 'estatico'
+            return slurm_data.overview(), breakdown, slurm_data.monthly_usage()
         except Exception:
-            return {}, {'nodes': [], 'users': [], 'software': [], 'totals': {}}, []
+            return {}, {'nodes': [], 'users': [], 'software': [], 'totals': {},
+                        'accounts': [], 'jobs': [], '_fuente': 'sin_datos'}, []
 
     d = ultimo.payload.get('data', {})
     overview = d.get('overview', {}) or {}
@@ -431,7 +434,10 @@ def get_latest_slurm_data():
         'nodes': d.get('nodes', []) or [],
         'users': d.get('users', []) or [],
         'software': d.get('software', []) or [],
+        'accounts': d.get('accounts', []) or [],
+        'jobs': d.get('jobs', []) or [],
         'totals': overview,
+        '_fuente': 'snapshot',
     }
     monthly = d.get('monthly', []) or []
     return overview, breakdown, monthly
@@ -1525,17 +1531,27 @@ def proyectos():
     if 'user_id' not in session:
         return redirect(url_for('index'))
 
-    is_admin = session.get('is_admin', False)
+    user_id = session.get('user_id')
+    user = db.session.get(Usuario, user_id)
+    # El rol se toma de la BD (fuente autoritativa) para el control de acceso.
+    is_admin = bool(user and user.es_administrador)
 
     try:
         real_overview, breakdown, real_monthly = get_latest_slurm_data()
-        real_accounts = []
-        real_jobs = []
-        try:
-            real_accounts = slurm_data.account_usage()
-            real_jobs = slurm_data.job_queue(limit=60)
-        except Exception:
-            pass
+        # Los accounts y jobs se toman del snapshot del clúster cuando está
+        # conectado (clúster virtual o real); si no hay snapshot, se cae al
+        # volcado estático slurm_acct_db.sql.
+        if breakdown.get('_fuente') == 'snapshot':
+            real_accounts = breakdown.get('accounts') or []
+            real_jobs = breakdown.get('jobs') or []
+        else:
+            real_accounts = []
+            real_jobs = []
+            try:
+                real_accounts = slurm_data.account_usage()
+                real_jobs = slurm_data.job_queue(limit=60)
+            except Exception:
+                pass
     except Exception:
         real_users, real_accounts, real_monthly, real_jobs = [], [], [], []
         real_overview = {}
@@ -1585,14 +1601,6 @@ def proyectos():
         'cpu_h': [n['cpu_h'] for n in breakdown.get('nodes', [])],
         'gpu_h': [n['gpu_h'] for n in breakdown.get('nodes', [])],
     }
-    part_counts = {}
-    for j in real_jobs:
-        p = j.get('partition', '—')
-        part_counts[p] = part_counts.get(p, 0) + 1
-    chart_partitions = {
-        'labels': list(part_counts.keys()),
-        'jobs': list(part_counts.values()),
-    }
     real_by_user = {u['username']: u for u in real_users}
     real_by_account = {a['account']: a for a in real_accounts}
     tot_cpu_h = sum(u['cpu_h'] for u in real_users) or 1
@@ -1602,6 +1610,11 @@ def proyectos():
     db_proyectos = []
     for p in proyectos_reales:
         s = p.solicitud_aprobada.solicitud 
+
+        # Control de acceso: sin rol de administrador solo se muestran
+        # los proyectos propios (los del usuario en sesión).
+        if not is_admin and s.id_usuario_solicitante != user_id:
+            continue
 
         estado_mostrar = 'Activo'
         if s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < datetime.now().date():
@@ -1650,6 +1663,7 @@ def proyectos():
             'nombre': s.nombre_proyecto,
             'investigador': investigador,
             'acct': acct,
+            'unix_user': username,
             'job': job_de_proyecto(s.nombre_proyecto),
             'origen_consumo': fuente,
             'recursos': s.detalles_mv or 'Recursos asignados',
@@ -1658,10 +1672,47 @@ def proyectos():
             'real': real,
         })
 
-    user_id = session.get('user_id')
+    # ── Alcance de los datos según el rol ───────────────────────────
+    # El administrador ve el consumo de todo el clúster; el estudiante o
+    # investigador solo lo relativo a sus propios proyectos (su Account,
+    # su usuario Unix y sus jobs), sin KPIs ni gráficos globales.
+    mis_accts = {p['acct'] for p in db_proyectos}
+    mis_users = {p['unix_user'].lower() for p in db_proyectos if p.get('unix_user')}
+
+    mis_kpis = {
+        'cpu_h': sum(p['real']['cpu_h'] for p in db_proyectos),
+        'gpu_h': sum(p['real']['gpu_h'] for p in db_proyectos),
+        'jobs': sum(p['real']['jobs'] for p in db_proyectos),
+        'proyectos': len(db_proyectos),
+    }
+
+    if not is_admin:
+        real_users = [u for u in real_users
+                      if (u.get('username') or '').lower() in mis_users]
+        real_accounts = [a for a in real_accounts
+                         if a.get('account') in mis_accts]
+        real_jobs = [j for j in real_jobs
+                     if j.get('account') in mis_accts
+                     or (j.get('user') or '').lower() in mis_users]
+        # Los agregados del clúster completo no se muestran a usuarios
+        # normales: se vacían para que la vista no filtre consumo ajeno.
+        breakdown = {'nodes': [], 'users': [], 'software': [], 'totals': {}}
+        chart_monthly = {'labels': [], 'cpu_h': [], 'gpu_h': []}
+        chart_software = {'labels': [], 'cpu_h': [], 'gpu_h': []}
+        chart_nodes = {'labels': [], 'cpu_h': [], 'gpu_h': []}
+
+    part_counts = {}
+    for j in real_jobs:
+        p = j.get('partition', '—')
+        part_counts[p] = part_counts.get(p, 0) + 1
+    chart_partitions = {
+        'labels': list(part_counts.keys()),
+        'jobs': list(part_counts.values()),
+    }
+
     unread_count, unread_notifs = get_unread_notifications(user_id)
     return render_template('proyectos.html', is_admin=is_admin, proyectos=db_proyectos,
-                           cluster=cluster_summary, real_users=real_users,
+                           cluster=cluster_summary, mis_kpis=mis_kpis, real_users=real_users,
                            real_accounts=real_accounts, real_jobs=real_jobs,
                            tot_cpu_h=tot_cpu_h, breakdown=breakdown,
                            chart_monthly=chart_monthly, chart_software=chart_software,
@@ -1952,9 +2003,23 @@ def enviar_correo(destinatario, asunto, cuerpo_html):
             server.sendmail(SMTP_USERNAME, destinatario, msg.as_string())
         print(f"[CORREO] Enviado OK a {destinatario}")
         return True
+    except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as e:
+        codigo = getattr(e, 'smtp_code', None)
+        detalle = getattr(e, 'smtp_error', None)
+        if isinstance(detalle, bytes):
+            detalle = detalle.decode(errors='replace').strip()
+        if isinstance(e, smtplib.SMTPServerDisconnected) and not detalle:
+            detalle = 'Gmail cerro la conexion durante AUTH (535 Username and Password not accepted).'
+        print(f"[CORREO] CREDENCIALES RECHAZADAS ({codigo or 'n/d'}) a {destinatario}: {detalle or e}")
+        print(f"[CORREO]   Genera una Contraseña de Aplicacion NUEVA en "
+              f"https://myaccount.google.com/apppasswords (requiere verificacion en 2 pasos) "
+              f"y reemplazala en SMTP_PASSWORD.")
+        return False
+    except smtplib.SMTPException as e:
+        print(f"[CORREO] ERROR SMTP a {destinatario}: {type(e).__name__}: {e}")
+        return False
     except Exception as e:
-        print(f"[CORREO] ERROR al enviar a {destinatario}:")
-        traceback.print_exc()
+        print(f"[CORREO] ERROR a {destinatario}: {type(e).__name__}: {e}")
         return False
 
 def correo_destinatario_solicitud(solicitud):
@@ -2163,6 +2228,18 @@ def descartar_clave_slurm():
     flash('La clave se ocultó de esta pantalla. Seguí activa en el servidor; '
           'si no la copiaste, rotala de nuevo.', 'info')
     return redirect(url_for('configuracion'))
+
+
+@app.route('/api/slurm/push', methods=['GET'])
+def api_slurm_push_info():
+    """GET informativo: este endpoint solo acepta POST firmado (HMAC)."""
+    return jsonify({
+        'endpoint': '/api/slurm/push',
+        'metodo': 'POST',
+        'nota': 'Recibe snapshots del clúster via POST, firmados con HMAC-SHA256 '
+                '(headers X-Signature, X-Timestamp, X-Nonce).',
+        'estado': 'ok',
+    })
 
 
 @app.route('/api/slurm/push', methods=['POST'])

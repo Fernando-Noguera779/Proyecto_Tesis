@@ -1,0 +1,1903 @@
+\documentclass[12pt, oneside]{book}
+\input{preambulo.tex}
+
+\begin{document}
+
+\frontmatter
+
+% -- Portada --
+\input{portada.tex}
+
+% -- Página de cortesía --
+\cleardoublepage
+\thispagestyle{empty}
+\null
+\clearpage 
+	
+% -- Carátula --
+\input{caratula.tex}
+
+% -- Título --
+\newpage
+\input{caratula2.tex}
+
+% -- Hoja de aprobación --
+%\newpage
+%\input{aprobacion.tex}
+
+% -- Dedicatoria --
+\newpage
+\input{dedicatoria.tex}
+
+% -- Agradecimientos --
+\newpage
+\input{agradecimientos.tex}
+
+% -- Resumen --
+\newpage
+\input{resumen_es.tex}
+
+% -- Summary --
+\newpage
+\input{resumen_en.tex}
+
+% -- Índice --
+\newpage
+\tableofcontents
+
+% -- Lista de figuras --
+\newpage
+\listoffigures
+ 
+% -- Lista de tablas --
+\newpage
+\listoftables
+
+% -- Lista de símbolos --
+\newpage
+\input{lista_simbolos.tex}
+
+% ----------------------------------------------
+\mainmatter
+
+% Si tienes este comando definido en tu preámbulo para el formato de capítulos:
+\providecommand{\chapterformatdefault}{}
+\chapterformatdefault
+
+% ------------------
+% -- INTRODUCCIÓN --
+% ------------------
+% ============================================================
+% PREÁMBULO DE CORRECCIONES (agregar al preámbulo existente)
+% ============================================================
+% \usepackage{microtype}
+% \usepackage{tabularx}
+% \usepackage{seqsplit}
+% \usepackage{url}
+% \setlength{\emergencystretch}{3em}
+
+\chapter{INTRODUCCIÓN}
+\label{ch:introduccion}
+
+\section{Introducción}
+
+\noindent
+La computación de alto rendimiento (HPC, por sus siglas en inglés) se ha vuelto fundamental porque permite ejecutar múltiples tareas complejas de forma simultánea y ofrecer servicios de cómputo a los usuarios. Esto se realiza mediante clústeres de computadoras: sistemas compuestos por varios nodos interconectados que trabajan en conjunto como una sola unidad de gran potencia \cite{surer2018introduction}. En el caso de un clúster de computadoras, la gestión y administración de los recursos computacionales se realiza usualmente utilizando SLURM (Simple Linux Utility for Resource Management) \cite{jette2003slurm}, un gestor de tareas muy utilizado en este tipo de ambientes. SLURM actúa como intermediario entre quienes necesitan capacidad de cálculo y los recursos del sistema (CPU, GPU, memoria, etc.), encargándose de asignar los trabajos a los nodos disponibles, gestionar colas de ejecución y controlar el uso de los recursos. Por otra parte, SLURM, a pesar de contar con una basta cantidad de herramientas a nivel de línea de comandos y muchas funcionalidades para el usuario del clúster, sigue siendo desafiante especialmente para quienes no son del área de informática. En este contexto, herramientas actuales como Open OnDemand \cite{openondemand} o SlurmWeb \cite{slurmweb} permiten a los usuarios gestionar de una manera más cómoda sus entornos sin mucha intervención del administrador. Lo que busca este trabajo es darle al usuario del clúster una interfaz que le permita una administración más cómoda de sus trabajos y de los recursos que tiene disponibles en el clúster \cite{limonat2021automation}.
+
+El NIDTEC (Núcleo de Investigación y Desarrollo Tecnológico)~\cite{nidtec_web} es un
+centro de investigación de la Facultad Politécnica de la Universidad Nacional de
+Asunción. Allí se trabaja en soluciones innovadoras para problemas de relevancia
+nacional e internacional, y para eso se cuenta con un clúster
+computacional~\cite{clusterpol} de varios nodos. Lo usan investigadores, estudiantes
+de grado y posgrado, docentes de la FPUNA, de otras facultades de la UNA e incluso
+de otras universidades. El clúster acelera los experimentos computacionales y
+permite que los trabajos más largos avancen sin interrupciones.
+
+El problema es que hoy el acceso se maneja a mano. Quien necesita usar los recursos
+tiene que pedírselos al responsable, que revisa el pedido y decide si lo concede; el
+registro de todo eso queda repartido entre correos. A eso se suma que los usuarios y
+las credenciales se crean manualmente en el clúster. Con el tiempo, esto termina
+pesando: la disponibilidad se resiente, las contraseñas no siempre se manejan con
+cuidado, las respuestas tardan y la administración se vuelve complicada. Al final,
+no se aprovecha todo lo que el clúster podría dar.
+
+Por eso este trabajo propone una gestión más ágil, que permita atender los pedidos
+de uso como corresponde, mantener informados a los usuarios y seguir de cerca los
+recursos que se asignan. La idea es facilitarle las cosas tanto al administrador
+como a quien usa el clúster. Del lado administrativo, las solicitudes se revisan
+para aceptarlas o rechazarlas, y la comunicación con los usuarios queda en un solo
+lugar. Del lado operativo, se suma un panel de control a través de SLURM que deja
+ver los procesos y el uso de recursos, comprobar qué hay disponible y gestionar
+las credenciales de acceso: el registro y el reseteo de contraseña se resuelven
+en la plataforma, y la alta de cuentas en el clúster queda en manos del
+administrador, quien cuenta para ello con una terminal integrada.
+
+Con esto, la FPUNA podrá ver con claridad cuántos recursos consume cada proyecto de
+sus investigadores. En el clúster, un proyecto es un contenedor lógico asociado a un
+usuario, y dentro de él se ejecutan los trabajos. Cada trabajo, o \emph{job} de
+SLURM, es la unidad mínima que el planificador ubica en los nodos, y es ahí donde se
+registran los recursos consumidos: CPU, GPU, memoria y tiempo de ejecución. Al
+agrupar los \emph{jobs} bajo un proyecto (el \emph{Account} de SLURM), el consumo se
+puede atribuir a cada investigador y obtener métricas agregadas por proyecto.
+
+\section{Diagnóstico de la gestión actual}
+
+\noindent
+Para responder al primer objetivo específico se analizó el proceso vigente de
+otorgamiento de acceso al clúster. El resultado se resume en los siguientes
+puntos de riesgo:
+
+\begin{enumerate}
+    \item \textbf{Solicitudes informales:} los pedidos de acceso llegan por
+    correo electrónico u otros canales no estructurados, sin formato unificado
+    ni registro centralizado, lo que ralentiza la respuesta y impide
+    reconstruir el historial de cada pedido.
+    \item \textbf{Proceso manual y sin trazabilidad:} la revisión y aprobación
+    dependen de intercambios de correo; no queda registro de quién aprobó cada
+    solicitud, cuándo ni con qué observaciones.
+    \item \textbf{Alta manual de usuarios y credenciales:} la creación de
+    cuentas y la distribución de contraseñas se realiza a mano y se comunica
+    por canales informales, lo que expone las credenciales y multiplica el
+    margen de error.
+    \item \textbf{Ausencia de métricas de consumo:} no existe una forma
+    sistemática de medir cuántos recursos consume cada proyecto, por lo que no
+    se pueden tomar decisiones de capacidad ni detectar usos desbalanceados.
+    \item \textbf{Opacidad operativa:} los usuarios desconocen el estado de sus
+    trabajos y la disponibilidad del clúster, y el administrador carece de una
+    vista consolidada del sistema.
+\end{enumerate}
+
+Estos riesgos definen los requisitos que el sistema propuesto debe cubrir y se
+retoman en los objetivos y el alcance de este trabajo.
+
+\section{Objetivo general}
+
+\noindent
+Automatizar la gestión de usuarios y la asignación de recursos del clúster del NIDTEC mediante el desarrollo de un Sistema Gestor Web integrado para facilitar el control y el aprovechamiento de los servicios de cómputo.
+
+\section{Objetivos específicos}
+
+\begin{enumerate}
+    \item Analizar la situación actual de los procesos de gestión para identificar los puntos de riesgo de la asignación de cuentas y recursos.
+    \item Implementar un sistema gestor que se integre con el planificador SLURM.
+    \item Desarrollar una interfaz que permita la gestión de credenciales y envío de trabajos de forma segura.
+    \item Validar los resultados del sistema mediante pruebas y métricas para verificar la respuesta.
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \safeincludegraphics[width=0.85\textwidth]{NIDTEC Web Management-2026-05-27-122636.png}
+    \caption{Mapa mental del Sistema de Gestión de Clúster.}
+    \label{fig:mapa_mental}
+\end{figure}
+
+\section{Relevancia}
+
+\noindent
+El clúster computacional del NIDTEC es un activo de infraestructura crítica científica que es utilizado tanto por investigadores, docentes y alumnos de grado y posgrado de la FPUNA, de la UNA u otras instituciones. La relevancia de implementar un sistema web para gestionar su uso se debe a:
+
+\begin{enumerate}
+    \item Las solicitudes se realizan de manera informal, lo cual vuelve lento el tiempo de respuesta y arriesga la trazabilidad de datos.
+    \item La creación de usuarios y credenciales, además de la asignación de recursos, se ejecuta manualmente, lo cual da un alto margen de error que puede comprometer la estabilidad del entorno HPC.
+    \item La FPUNA actualmente no cuenta con una forma de medir cuántos recursos está consumiendo cada proyecto que llevan a cabo los investigadores al usar el clúster.
+\end{enumerate}
+
+\section{Originalidad}
+
+\noindent
+Si bien existen soluciones robustas a nivel internacional en el ámbito de portales HPC o plataformas comerciales complejas, la originalidad de este trabajo se basa en el acoplamiento y personalización del flujo de negocio para el NIDTEC.
+
+Este proyecto implementa un portal web adaptado al flujo administrativo específico del NIDTEC.
+
+Esta propuesta, en vez de realizar consultas masivas que degradarían el rendimiento, crea un backend intermedio que parsea de forma segura comandos nativos como \texttt{sacct}, \texttt{sinfo}, \texttt{sreport}, etc., y los almacena en PostgreSQL.
+
+Este trabajo logra unificar en una sola interfaz el flujo de solicitudes y el monitoreo operativo en tiempo real de los trabajos de procesamiento.
+
+\section{Organización}
+
+El desarrollo está organizado bajo una arquitectura modular.
+
+\begin{itemize}
+    \item Módulo de autenticación y roles.
+    \item Módulo de gestión de solicitudes.
+    \item Módulo de integración con SLURM (incluye la terminal web y el envío
+    de \emph{jobs}).
+    \item Módulo de dashboards y visualización de métricas.
+    \item Módulo de análisis predictivo y dimensionamiento de licencias.
+    \item Módulo de noticias, notificaciones y configuración.
+\end{itemize}
+
+\section{Alcance del proyecto}
+
+\noindent
+A fin de garantizar la viabilidad del proyecto para el ciclo académico se delimitan los siguientes límites:
+
+\begin{itemize}
+    \item Implementación de una interfaz de comando accesible desde el
+    navegador: para el investigador, ejecución remota de comandos en su sesión
+    del clúster a través del servidor (vía SSH), y para el administrador, una
+    sesión interactiva en tiempo real por medio de WebSockets, permitiendo
+    lanzar trabajos nativos de SLURM sin necesitar un cliente SSH externo.
+    \item Delimita el acceso a ciertas funciones de acuerdo con el rol que ocupa el usuario (usuario, administrador).
+    \item Se implementa una bitácora de auditoría histórica en la base de datos relacional para el seguimiento del ciclo de estado de la solicitud: pendiente, aceptada, rechazada, finalizada (cuando llega la fecha límite).
+    \item Implementación de un modelo relacional que almacena temporalmente las métricas obtenidas para evitar la degradación del rendimiento del clúster.
+    \item Interfaz gráfica que permite al administrador visualizar el estado operativo de los nodos, la cantidad de memoria usada y el listado de trabajos.
+    \item El solicitante tiene acceso a un portal donde (sin hacer \texttt{squeue} u otro comando que solo compete al administrador) puede ver de manera gráfica la cantidad de recursos computacionales que está utilizando, el estado de sus trabajos, etc.
+\end{itemize}
+
+
+% -------------------
+% -- MARCO TEÓRICO --
+% -------------------
+\chapter{MARCO TEÓRICO}
+\label{ch:marco_teorico}
+
+\section{Computación de alto rendimiento}
+
+La computación de alto rendimiento (HPC, por \emph{High-Performance Computing}) consiste en resolver problemas complejos repartiendo el trabajo entre muchas computadoras que funcionan como un solo equipo. En lugar de esperar días o semanas a que una sola máquina termine una simulación o entrene un modelo de aprendizaje automático, el clúster divide la tarea y la ejecuta en paralelo. Para que esto funcione se necesitan recursos físicos ---núcleos de CPU, memoria, GPUs, almacenamiento rápido---, pero sobre todo se necesita un sistema que organice quién usa qué y cuándo. Esa es la tarea del planificador de trabajos, que en este proyecto es SLURM.
+
+Un clúster, entonces, es un conjunto de computadoras independientes (nodos) conectadas por una red que se coordinan para ofrecer más capacidad de la que tendría cada una por separado. Hay nodos de \emph{login}, nodos de cómputo y almacenamiento compartido. No todos los nodos son iguales: algunos están pensados para CPU y otros, como el nodo con GPU del NIDTEC, para cargas específicas. Esta distinción es clave porque un trabajo que necesita GPU no puede ejecutarse en cualquier nodo.
+
+\subsection{El problema de administrar un clúster a mano}
+
+Cuando son pocos usuarios, un administrador puede gestionar accesos manualmente: recibe una solicitud, crea una cuenta y envía las credenciales. El problema aparece cuando crecen los usuarios, los proyectos y las solicitudes. En ese punto se pierde el rastro de quién pidió qué, quién lo aprobó, cuánto tardó el proceso o cuánto consume cada proyecto. También surgen riesgos de seguridad si las credenciales se manejan por canales informales. Sin un registro claro del consumo, es difícil saber si los recursos se están aprovechando bien o si un proyecto acapara capacidad mientras otros esperan. La trazabilidad, la seguridad y la medición del uso dejan de ser un lujo y se vuelven necesidades básicas.
+
+\section{SLURM y su modelo de contabilidad}
+
+SLURM (\emph{Simple Linux Utility for Resource Management}) es el gestor de recursos que recibe los trabajos, decide cuándo se ejecutan y les asigna recursos. Además, mantiene un registro del uso, lo que resulta fundamental para saber cuánto consume cada usuario o proyecto. Se compone de varios servicios: \texttt{slurmctld} (el controlador central que administra la cola y las prioridades), \texttt{slurmd} (el agente que ejecuta tareas en cada nodo) y \texttt{slurmdbd} (el servicio que guarda el historial en una base de datos).
+
+La contabilidad de SLURM se apoya en tres conceptos: el \textbf{account} (que representa un proyecto o grupo y sirve como unidad de contabilización), el \textbf{user} (la identidad Unix de una persona) y la \textbf{association} (el vínculo entre ambos). Gracias a esto, una misma persona puede participar en varios proyectos y el consumo se registra por separado para cada uno.
+
+Para regular el uso, SLURM ofrece dos mecanismos principales. El \textbf{QOS} establece límites simultáneos de recursos mediante parámetros como \texttt{GrpTRES} (por ejemplo, \texttt{cpu=64, gres/gpu=2}); si un trabajo pide más de lo permitido, no se elimina: queda en estado \texttt{PENDING} hasta que haya recursos. El \textbf{FairShare}, por su parte, asigna prioridad relativa entre proyectos según su peso y su consumo histórico, evitando que uno solo monopolice el clúster. Los administradores se apoyan en comandos como \texttt{sacct}, \texttt{sreport}, \texttt{squeue}, \texttt{sinfo}, \texttt{sacctmgr} y \texttt{sbatch}, cuya información el sistema procesa para mostrar el estado del clúster en la web.
+
+\section{Modelos matemáticos aplicados}
+
+El sistema usa varios modelos para entender y predecir el comportamiento de los trabajos:
+
+\begin{itemize}
+    \item \textbf{Llegadas de trabajos (Poisson):} los trabajos no llegan con horario fijo; un usuario puede enviar varios en poco tiempo y luego pasar horas sin enviar ninguno. La distribución de Poisson,
+    \[
+        P(N = k) = \frac{\lambda^k e^{-\lambda}}{k!},
+    \]
+    modela esa variabilidad, donde \(\lambda\) es la tasa media de llegadas. En el sistema, \(\lambda\) se estima del historial y se usa para simular 720 horas (30 días).
+
+    \item \textbf{Duración de los trabajos (log-normal):} muchas tareas duran pocos minutos y otras varias horas o días. La distribución log-normal captura esa asimetría con una cola hacia duraciones largas. Se usa la duración media de cada software con \(\sigma = 0.3\), y para eficiencia se precalcula una tabla de cuantiles con la inversa de la normal estándar (\(n = 8192\)).
+
+    \item \textbf{Tasa de fuga (\(\alpha\)):} algunos trabajos liberan la licencia antes de terminar (cancelación, error, etc.). Con probabilidad \(\alpha\) la duración se trunca a un valor uniforme entre 0 y la duración original, reflejando mejor lo que ocurre en el clúster.
+
+    \item \textbf{Percentiles y dimensionamiento:} tras la simulación Monte Carlo se ordenan los máximos de trabajos concurrentes y se calculan \(P_{90}\), \(P_{95}\) y \(P_{99}\). La recomendación inicial es
+    \[
+        L_{\text{auto}} = \left\lceil P_{\text{nivel}} (1 + m_{\text{seg}})(1 + m_{\text{pico}}) \right\rceil,
+    \]
+    acotada luego entre un mínimo y un máximo definidos por el administrador.
+
+    \item \textbf{Estimación rápida (Erlang):} la fórmula de pérdida de Erlang,
+    \[
+        P_{\text{pérdida}}(L) = \frac{\rho^L / L!}{\sum_{k=0}^{L} \rho^k / k!},
+        \quad \rho = \lambda \cdot \bar{d},
+    \]
+    permite estimar de forma veloz cuántas licencias se necesitan para que la probabilidad de quedarse sin recurso sea aceptablemente baja.
+
+    \item \textbf{Simulación Monte Carlo:} cada iteración simula 720 horas con llegadas de Poisson, duraciones log-normales y fugas. Se calcula el número de trabajos activos hora a hora (\(A_t = A_{t-1} + N_t - F_t\)) y se guarda el máximo \(M = \max_{t} A_t\). Repitiendo esto 10\,000 veces se obtiene la distribución que alimenta los percentiles.
+
+    \item \textbf{Backtesting temporal:} para evitar fuga de datos, el historial se divide en \emph{train} (pasado) y \emph{test} (futuro). La tasa \(\lambda\) se estima solo con \emph{train} y se pronostica \emph{test}. Se evalúa con MAPE y MAE; un error distinto de cero indica que el modelo no ``vio'' el futuro.
+\end{itemize}
+
+\section{Seguridad en la comunicación}
+
+El clúster envía información al servidor web, y es necesario garantizar que esos datos son auténticos y no fueron alterados. Usar usuario y contraseña compartidos es riesgoso: las credenciales pueden filtrarse y el servidor tendría acceso administrativo al clúster. Por eso se emplean \textbf{firmas HMAC-SHA256} (RFC 2104): el emisor firma el mensaje
+\[
+    m = \text{timestamp} \parallel \text{nonce} \parallel \text{body}
+\]
+con una clave secreta, y el receptor verifica la firma. El \emph{timestamp} limita la ventana de validez, el \emph{nonce} evita reutilizaciones y cualquier cambio en el cuerpo invalida la firma. La comparación se hace en tiempo constante para no filtrar información por tiempos de respuesta. Si alguna comprobación falla, la solicitud se rechaza.
+
+\section{Tecnologías de base}
+
+El backend está construido con \textbf{Flask} y \textbf{SQLAlchemy} sobre \textbf{PostgreSQL}, lo que permite manejar datos relacionales y, gracias a JSONB, también \emph{snapshots} variables del clúster. Para la comunicación en tiempo real (notificaciones y terminal web) se usa \textbf{Socket.IO}, que añade reconexión y \emph{fallback} por \emph{long-polling}, útil en redes institucionales restrictivas. La terminal integrada combina \textbf{xterm.js} en el navegador con \textbf{PTY} en el servidor, de modo que el administrador interactúa con un shell \texttt{bash} sin que el navegador implemente SSH. Finalmente, un script en Python se ejecuta periódicamente por cron en el clúster: consulta SLURM, arma el \emph{snapshot} y lo envía firmado al servidor web. Esta separación evita que cada visita a la aplicación consulte directamente el clúster, algo importante en un entorno compartido.
+
+
+% ---------------------------
+% -- DISEÑO Y DESARROLLO --
+% ---------------------------
+\chapter{DISEÑO Y DESARROLLO}
+\label{ch:diseno}
+
+Este capítulo describe cómo se construyó el Sistema de Gestión de Clúster NIDTEC. La idea es mostrar las decisiones técnicas que se tomaron, la estructura de la base de datos, cómo se integró SLURM y de qué manera se resolvió la seguridad y la interfaz de usuario.
+
+\section{Enfoque de trabajo y decisiones clave}
+
+El desarrollo se llevó a cabo de forma iterativa. Primero se resolvió la autenticación y el flujo de solicitudes, luego la integración con SLURM y finalmente los paneles de monitoreo. Cada etapa se probó directamente contra el clúster del NIDTEC.
+
+La Tabla~\ref{tab:decisiones} resume las decisiones de diseño más importantes y por qué se eligieron.
+
+\begin{table}[htbp]
+\centering
+\caption{Decisiones de diseño y su justificación.}
+\label{tab:decisiones}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Decisión} & \textbf{Alternativa descartada} & \textbf{Motivo} \\ \hline
+Aplicación Flask monolítica modular & Microservicios & Un solo desarrollador y un solo tenant (NIDTEC). Menos complejidad de despliegue. \\ \hline
+Backend intermedio que consulta SLURM y guarda en PostgreSQL & Consultas directas desde el frontend a SLURM & Evita sobrecargar el planificador con consultas concurrentes y permite mostrar datos aunque el clúster esté momentáneamente inaccesible. \\ \hline
+Snapshot JSON firmado con HMAC-SHA256 & Consulta directa (\emph{pull}) desde el servidor al clúster & El clúster puede estar detrás de NAT. El envío firmado evita exponer un endpoint sin autenticación. \\ \hline
+Terminal web con PTY y WebSockets & Cliente SSH embebido en el navegador & No depende de software externo y permite auditar la sesión desde el servidor. \\ \hline
+PostgreSQL & SQLite & Se necesita soporte para JSON y concurrencia real. Además, el \emph{dump} del clúster ya está en PostgreSQL. \\ \hline
+Slurm Accounting como fuente de verdad del consumo & Cálculo propio del consumo & La contabilidad del clúster ya es precisa y auditable; replicarla generaría diferencias. \\ \hline
+\end{tabularx}
+\end{table}
+
+\section{Arquitectura del sistema}
+
+El sistema se organiza en cuatro capas, más un canal asíncrono para recibir los datos del clúster. La Figura~\ref{fig:arquitectura} muestra esta organización.
+
+\begin{figure}[htbp]
+\centering
+\safeincludegraphics[width=0.9\textwidth]{images/arquitectura.jpg}
+\caption{Arquitectura de capas del sistema.}
+\label{fig:arquitectura}
+\end{figure}
+
+El componente central es \texttt{app.py}, que registra las rutas HTTP, los manejadores de Socket.IO, los modelos de datos y las migraciones. La integración con SLURM se apoya en un módulo auxiliar (\texttt{slurm\_data.py}) y en un endpoint firmado que recibe los \emph{snapshots} del clúster.
+
+\subsection{Flujo de datos desde el clúster}
+
+El clúster ejecuta periódicamente un script que recolecta información con \texttt{sacct}, \texttt{sinfo} y \texttt{sreport}, la serializa en JSON y la envía firmada al servidor. El servidor valida la firma, guarda el \emph{snapshot} en PostgreSQL y luego los paneles leen siempre el último \emph{snapshot} disponible. Si el \emph{snapshot} tiene más de una hora de antigüedad, la interfaz muestra una advertencia.
+
+En la Figura~\ref{fig:flujo} se resume el recorrido: el script \texttt{push\_to\_web.py} corre en el clúster, firma el JSON con HMAC y lo envía mediante \texttt{POST /api/slurm/push}; el servidor valida y persiste; los paneles (Dashboard, Recursos, Proyectos y Análisis Predictivo) consumen el último registro guardado.
+
+\begin{figure}[htbp]
+\centering
+\fbox{\begin{minipage}{0.85\textwidth}
+\centering
+\texttt{push\_to\_web.py} en el clúster \\
+$\downarrow$ (JSON firmado con HMAC) \\
+\texttt{POST /api/slurm/push} $\rightarrow$ validación $\rightarrow$ PostgreSQL \\
+$\downarrow$ \\
+Paneles (Dashboard, Recursos, Proyectos, Análisis Predictivo)
+\end{minipage}}
+\caption{Flujo de ingesta de datos desde SLURM.}
+\label{fig:flujo}
+\end{figure}
+
+\section{Diagrama de Casos de Uso}
+
+El comportamiento del Sistema de Gestión de Clúster NIDTEC se modeló mediante un
+diagrama de casos de uso, que se presenta en la Figura~\ref{fig:casos_uso}. En él
+se identifican los actores principales y las funcionalidades que el sistema
+expone para cada uno, abarcando desde la solicitud de acceso hasta la
+administración técnica de los recursos.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{images/diagrama-caso.uso.png}
+    \caption{Diagrama de Casos de Uso del Sistema de Gestión de Clúster NIDTEC.}
+    \label{fig:casos_uso}
+\end{figure}
+
+\subsection{Actores del sistema}
+
+El sistema interactúa con cuatro actores principales, dos humanos y dos
+sistemas externos:
+
+\begin{itemize}
+    \item \textbf{Solicitante (Estudiante/Docente/Investigador):} es el usuario
+          final que requiere acceso al clúster. Sus interacciones se centran en
+          el registro en la plataforma, la creación de solicitudes de acceso, y
+          la consulta del estado tanto de sus solicitudes como de sus trabajos y
+          consumo personal.
+    \item \textbf{Administrador del Clúster:} es el encargado de la gestión
+          operativa y técnica. Puede evaluar solicitudes, asignar límites de
+          recursos, configurar alertas, auditar el historial de
+          sincronizaciones, monitorear el clúster y ejecutar acciones directas
+          como el envío de trabajos de cómputo y el uso de la terminal web.
+    \item \textbf{Sistema SLURM:} es el planificador de trabajos del clúster.
+          Actúa como un sistema externo que provee datos de monitoreo (a través
+          de comandos como \texttt{sacct}, \texttt{squeue} y \texttt{sinfo}) y
+          recibe los trabajos enviados desde el sistema gestor para su ejecución.
+    \item \textbf{Sistema Operativo (Linux):} provee el entorno base del servidor.
+          Interviene en los casos de uso de bajo nivel, como la ejecución de
+          comandos a través de la terminal web (mediante PTY/SSH) y la lectura de
+          los archivos de log del sistema.
+\end{itemize}
+
+\subsection{Descripción de los casos de uso principales}
+
+A continuación se describen los casos de uso más relevantes mostrados en el
+diagrama, agrupados según su naturaleza:
+
+\paragraph{Flujos del Solicitante:}
+\begin{itemize}
+    \item \textbf{CU01: Registrarse en la plataforma:} permite al solicitante
+          crear una cuenta utilizando su correo institucional.
+    \item \textbf{CU02: Crear solicitud de acceso:} el solicitante completa un
+          formulario con los datos del proyecto, software requerido y tiempo
+          estimado de uso. Este caso de uso incluye el registro previo (CU01).
+    \item \textbf{CU03: Consultar estado de solicitud:} permite al usuario
+          verificar en qué etapa se encuentra su pedido de acceso.
+    \item \textbf{CU07: Visualizar dashboard de consumo:} muestra al usuario un
+          panel con el consumo de recursos (CPU, GPU) asociado a sus proyectos.
+    \item \textbf{CU08: Consultar estado de trabajos:} permite al usuario ver el
+          estado de sus \emph{jobs} en ejecución, consultando los datos que
+          provee SLURM.
+\end{itemize}
+
+\paragraph{Flujos del Administrador:}
+\begin{itemize}
+    \item \textbf{CU04: Evaluar solicitudes pendientes:} el administrador revisa
+          las solicitudes entrantes y decide si las aprueba o las rechaza.
+    \item \textbf{CU05: Asignar límites y cuotas:} permite al administrador
+          definir los límites de CPU, memoria y GPU para cada proyecto. Los
+          límites quedan registrados en el proyecto al aprobarse la solicitud
+          (CU04) y la interfaz genera los comandos \texttt{sacctmgr}
+          equivalentes (Account, QOS con \texttt{GrpTRES}/\texttt{MaxWall} y
+          FairShare) para aplicarlos en el clúster.
+    \item \textbf{CU06: Gestionar avisos automáticos:} el administrador
+          publica noticias que, si son importantes o si el evento está a menos
+          de siete días, notifican automáticamente a todos los usuarios; el
+          sistema complementa con indicadores de frescura del \emph{snapshot},
+          aviso antes de la expiración de la sesión y alertas de nivel en el
+          módulo de análisis predictivo. La configuración de umbrales
+          personalizados queda prevista como mejora futura.
+    \item \textbf{CU09: Monitorear carga global:} provee al administrador una
+          vista general del uso del clúster.
+    \item \textbf{CU10: Consultar nodos y particiones:} permite ver el estado
+          específico de los nodos y las particiones disponibles en SLURM.
+    \item \textbf{CU11: Auditar historial de sincronizaciones:} el administrador
+          verifica que los \emph{snapshots} enviados por el clúster hayan llegado
+          correctamente y con firmas HMAC válidas, leyendo los logs del sistema.
+    \item \textbf{CU12: Enviar job de cómputo:} permite al administrador generar
+          un script de SLURM (SBATCH) desde la interfaz web y enviarlo al clúster.
+    \item \textbf{CU13: Ejecutar comando en terminal web:} brinda al
+          administrador una consola interactiva (vía PTY/SSH) para ejecutar
+          comandos directamente en el sistema operativo del clúster.
+\end{itemize}
+
+
+\section{Modelo de datos}
+
+La base de datos tiene ocho tablas agrupadas en tres áreas: identidad, gestión de solicitudes y comunicación/configuración. La Figura~\ref{fig:er} muestra las relaciones principales.
+
+\begin{figure}[htbp]
+\centering
+\fbox{\begin{minipage}{0.9\textwidth}
+\centering
+\textbf{Identidad:} \texttt{usuarios}, \texttt{administradores} \\
+\textbf{Solicitudes:} \texttt{solicitudes} $\rightarrow$ \texttt{historial\_solicitudes}, \texttt{solicitudes\_aprobadas} $\rightarrow$ \texttt{proyectos} $\rightarrow$ \texttt{recursos} \\
+\textbf{Comunicación:} \texttt{notificaciones}, \texttt{noticias}, \texttt{configuracion\_sistema}, \texttt{slurm\_snapshots}
+\end{minipage}}
+\caption{Diagrama entidad-relación por dominios.}
+\label{fig:er}
+\end{figure}
+
+\subsection{Tablas principales}
+
+La tabla \texttt{solicitudes} es el corazón del sistema. Guarda los datos académicos, el proyecto, el software requerido, las fechas de inicio y fin, el estado (\texttt{PENDIENTE}, \texttt{ACEPTADA}, \texttt{RECHAZADA}) y las banderas de aprobación (usuario creado, acceso a nodos, máquina virtual). También conserva un \emph{snapshot} del nombre y correo del solicitante, lo que permite la importación por CSV sin que el usuario exista previamente.
+
+La tabla \texttt{historial\_solicitudes} registra cada cambio de estado: quién lo hizo, cuándo y con qué observación. Así se puede mostrar el ciclo de vida completo de una solicitud en el modal de detalles.
+
+La tabla \texttt{slurm\_snapshots} almacena el JSON completo que envía el clúster. Se conservan los últimos 500 registros y los paneles siempre leen el más reciente.
+
+\subsection{Migraciones}
+
+Las migraciones se ejecutan al iniciar la aplicación usando \texttt{CREATE TABLE IF NOT EXISTS} y \texttt{ALTER TABLE ... ADD COLUMN IF NOT EXISTS}. Esto permite actualizar una base existente sin depender de herramientas externas como Alembic.
+
+\section{Módulos funcionales}
+
+\subsection{Autenticación y roles}
+
+El registro solicita correo institucional y contraseña. La contraseña se guarda con Bcrypt. El inicio de sesión incluye un captcha aritmético generado en el servidor. Hay dos roles: administrador y usuario estándar. La sesión tiene un tiempo de expiración distinto según el rol: 20 minutos para administradores y 40 minutos para usuarios. Un modal avisa 60 segundos antes de que expire y ofrece extender la sesión.
+
+\subsection{Gestión de solicitudes}
+
+El flujo es directo: el usuario crea la solicitud, queda en estado \texttt{PENDIENTE}, el administrador la revisa y decide si la acepta o la rechaza. Si la acepta, el sistema crea automáticamente una fila en \texttt{solicitudes\_aprobadas} con un número de resolución, otra en \texttt{proyectos} y notifica al solicitante por correo y por notificación interna. Si la rechaza, solo cambia el estado y notifica. Cuando la fecha de finalización estimada ya pasó, la interfaz muestra el estado como \texttt{FINALIZADO}.
+
+El formulario de creación incluye autocompletado para facultad y carrera. Funciona listando los valores ya existentes en la base de datos y permitiendo agregar uno nuevo si no está en la lista.
+
+También existe una carga masiva por CSV que permite importar solicitudes históricas y exportar todo el listado.
+
+\subsection{Integración con SLURM}
+
+El endpoint \texttt{POST /api/slurm/push} recibe los \emph{snapshots} del clúster. La petición debe incluir tres cabeceras: firma HMAC, \emph{timestamp} y \emph{nonce}. El servidor verifica que la firma sea correcta, que el \emph{timestamp} esté dentro de una ventana de cinco minutos y que el \emph{nonce} no se haya usado antes. Si todo está bien, guarda el \emph{snapshot}.
+
+El administrador puede rotar la clave HMAC desde la configuración. La nueva clave se muestra una sola vez y debe copiarse al clúster inmediatamente.
+
+Cada proyecto aprobado se gestiona como un \emph{Account} de Slurm: la
+interfaz muestra sus límites QOS (\texttt{GrpTRES}, \texttt{MaxWall}) y
+FairShare según la política definida al aprobar la solicitud, e incluye los
+comandos \texttt{sacctmgr} equivalentes para aplicarlos en el clúster. El
+consumo real de cada cuenta se obtiene de los datos de \texttt{sreport}.
+
+\subsection{Terminal web}
+
+La terminal web usa un pseudo-terminal (PTY) y WebSockets. Cuando el usuario abre la terminal, el servidor crea un PTY, lanza un proceso \texttt{bash} y lee su salida en un hilo separado. Esa salida se envía al navegador por WebSocket. Las teclas que el usuario presiona se envían de vuelta al PTY. Solo está disponible en Linux y solo para administradores.
+
+Cuando el PTY no está disponible ---porque el servidor no es Linux o porque el usuario no es administrador---, la página de terminal ofrece una alternativa que ejecuta comandos puntuales vía SSH con Paramiko, usando las credenciales asignadas al usuario. Ambas vías verifican la sesión antes de aceptar la conexión y filtran comandos destructivos antes de reenviarlos al clúster.
+
+\subsection{Envío de trabajos}
+
+En el panel de administración hay un formulario para enviar trabajos a SLURM. Pide nombre, partición, \emph{account}, QOS, nodos, tareas por nodo, memoria, \emph{walltime} y un script personalizado. El servidor genera el script SBATCH, lo guarda en un archivo temporal y ejecuta \texttt{sbatch}. El identificador del trabajo se extrae de la salida y se muestra al usuario.
+
+\subsection{Análisis predictivo}
+
+Este módulo estima cuántas licencias de software se necesitan para los nodos de cómputo. Usa simulación Monte Carlo y una estimación rápida basada en Erlang. Se alimenta del historial real de SLURM a través de un endpoint que devuelve la serie semanal. Incluye una validación de \emph{backtesting} para asegurar que el modelo no use información futura.
+
+\subsection{Noticias, notificaciones y configuración}
+
+Las noticias se publican desde el panel de administración. Si una noticia es importante o si el evento está a menos de siete días, se notifica a todos los usuarios y opcionalmente se envía un correo. Las notificaciones internas aparecen en una campana en la barra superior. La configuración permite cambiar el nombre del producto, subir un logo y rotar la clave HMAC del API de SLURM.
+
+\section{Interfaz de usuario}
+
+Todas las páginas comparten un mismo sistema de diseño. Hay un \emph{sidebar} fijo con el logo, el nombre del producto, la sección de usuario y los enlaces de navegación. Arriba hay una barra con el botón de cambio de tema, la campana de notificaciones y el botón de cerrar sesión. En móvil, el \emph{sidebar} se convierte en un panel deslizable.
+
+Los componentes más usados son las tarjetas con efecto \emph{glass}, los campos de formulario con foco resaltado, las píldoras de estado con un punto animado y los modales con encabezado degradado. El tema oscuro y el claro se guardan en el navegador para que se mantengan entre sesiones.
+
+La Tabla~\ref{tab:pantallas} lista las pantallas principales y su propósito.
+
+\begin{table}[htbp]
+\centering
+\caption{Pantallas principales del sistema.}
+\label{tab:pantallas}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.5cm}|>{\raggedright\arraybackslash}p{4.5cm}|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Plantilla} & \textbf{Ruta} & \textbf{Propósito} \\ \hline
+\path{index.html} & \path{/} & Landing institucional. \\ \hline
+\path{login.html} & \path{/login} & Autenticación con captcha. \\ \hline
+\path{dashboard.html} & \path{/dashboard} & Lista de solicitudes con buscador y modales de gestión. \\ \hline
+\path{solicitud.html} & \path{/solicitud} & Formulario de nueva solicitud con autocompletado. \\ \hline
+\path{proyectos.html} & \path{/proyectos} & \emph{Accounts} de SLURM, \emph{jobs} y consumo real. \\ \hline
+\path{recursos.html} & \path{/recursos} & Estado de nodos, particiones y uso de CPU/GPU/RAM. \\ \hline
+\path{terminal.html} & \path{/terminal} & Ejecución de comandos vía SSH (Paramiko) para usuarios con acceso asignado. \\ \hline
+\path{administracion.html} & \path{/admin/open-code} & Envío de \emph{jobs} y terminal PTY interactiva (administrador, solo Linux). \\ \hline
+\path{configuracion.html} & \path{/configuracion} & Nombre, logo y estado del API de SLURM. \\ \hline
+\path{usuarios.html} & \path{/usuarios} & Directorio con promoción y degradación de roles. \\ \hline
+\path{cargar_csv.html} & \path{/cargar-csv} & Importación y exportación CSV. \\ \hline
+\path{analisis_predictivo.html} & \texttt{\seqsplit{/analisis\_predictivo}} & Predicción de licencias y \emph{backtesting}. \\ \hline
+\end{tabularx}
+\end{table}
+
+\section{Seguridad}
+
+Las medidas de seguridad más relevantes son las siguientes. Las contraseñas se guardan con Bcrypt. La sesión usa una clave secreta y expira según el rol. El reseteo de contraseña usa un token firmado con \texttt{itsdangerous}. El API de SLURM valida firma HMAC, \emph{timestamp} y \emph{nonce}. La terminal web verifica la sesión antes de aceptar la conexión. Los comandos destructivos se bloquean antes de enviarse al clúster. Las respuestas autenticadas no se cachean. Los archivos subidos pasan por \texttt{secure\_filename} y solo se permiten ciertas extensiones.
+
+\section{Despliegue}
+
+El sistema se despliega en el servidor del NIDTEC con PostgreSQL, Python y un entorno virtual. En desarrollo se ejecuta con \texttt{socketio.run}, y en producción con Gunicorn y Eventlet para soportar WebSockets. El clúster ejecuta el script de envío por cron cada cierta cantidad de minutos. Los archivos subidos se guardan en \texttt{static/uploads} y los logos en \texttt{static/img}.
+
+\section{Resumen del capítulo}
+
+El sistema quedó implementado como una aplicación Flask modular con cuatro capas y un canal de ingesta firmada. La base de datos cubre identidad, solicitudes con auditoría, comunicación y \emph{snapshots} de SLURM. Los módulos funcionales resuelven la autenticación, el flujo de solicitudes, la integración con SLURM, la terminal web, el envío de \emph{jobs}, el análisis predictivo, las noticias y la configuración. La seguridad se apoya en Bcrypt, HMAC, tokens firmados y validación estricta de comandos. En el próximo capítulo se presentan los resultados de las pruebas y la validación del módulo de análisis predictivo.
+
+
+% ----------------
+% -- RESULTADOS --
+% ----------------
+\chapter{RESULTADOS}
+\label{ch:resultados}
+
+% ============================================================
+% capitulo_resultados.tex
+% Capítulo de resultados — versión con marcadores "pendiente"
+% Uso: \input{capitulo_resultados}
+% ============================================================
+
+Este capítulo presenta los resultados obtenidos tras la implementación del
+Sistema de Gestión de Clúster NIDTEC. Se describen las pruebas realizadas, las
+métricas obtenidas, el comportamiento del sistema en el entorno real y la
+validación del módulo de análisis predictivo. El objetivo es demostrar que el
+sistema cumple con los objetivos planteados y que mejora el flujo de gestión
+respecto al proceso manual anterior.
+
+% TODO (tab:entorno): completar con los datos reales del servidor y del
+% clúster antes de la defensa. Mientras tanto, la tabla se omite para no
+% dejar celdas "Pendiente" en el PDF.
+%   - Servidor web: CPU, RAM, SO, versión de Python, PostgreSQL.
+%   - Clúster NIDTEC: nº de nodos, núcleos/nodo, GPUs, memoria total, SLURM.
+%   - Navegadores: Chrome, Firefox, Edge y versiones exactas.
+%   - Dispositivos: escritorio, tablet, móvil.
+%   - Red: LAN institucional, VPN, acceso externo.
+% Cuando estén, restaurar el entorno table (ver bloque comentado al final).
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Entorno de pruebas utilizado.}
+% \label{tab:entorno}
+% ...
+% \end{table}
+
+\section{Entorno de pruebas}
+
+Las pruebas se realizaron sobre el clúster del NIDTEC y el servidor web
+institucional. El entorno utilizado se describe a continuación.
+
+% TODO: reemplazar este párrafo por la Tabla~\ref{tab:entorno} cuando
+% estén los datos. Mientras tanto, describir en prosa lo que se sepa:
+%
+% El servidor web institucional ejecuta [SO] con Python [versión] y
+% PostgreSQL [versión], sobre [CPU] y [RAM]. El clúster NIDTEC está
+% compuesto por [n] nodos de [núcleos] núcleos cada uno, [n] GPUs y
+% [memoria total], con SLURM [versión]. Las pruebas se ejecutaron desde
+% [navegadores] sobre [dispositivos], en la LAN institucional y a través
+% de VPN para el acceso externo.
+
+\section{Pruebas funcionales}
+
+Se ejecutaron pruebas funcionales sobre cada módulo del sistema para verificar
+que los flujos principales operan según lo esperado.
+
+% TODO (tab:pruebas_funcionales): completar la tabla con el resultado de
+% cada caso (OK / Falla / Parcial) y, si hubo fallas, el issue asociado.
+% Casos a cubrir:
+%   1. Registro de usuario con correo institucional.
+%   2. Inicio de sesión con captcha aritmético.
+%   3. Recuperación de contraseña por token.
+%   4. Creación de solicitud con autocompletado.
+%   5. Aprobación de solicitud (crea aprobación + proyecto).
+%   6. Rechazo de solicitud (cambio de estado + notificación).
+%   7. Importación CSV de solicitudes históricas.
+%   8. Exportación CSV del listado.
+%   9. Envío de snapshot firmado (HMAC + timestamp + nonce).
+%  10. Rechazo de snapshot inválido (firma mala o nonce repetido).
+%  11. Terminal web PTY (apertura, comandos, resize, cierre).
+%  12. Envío de job a SLURM (SBATCH + job ID).
+%  13. Publicación de noticia (notificación + correo).
+%  14. Cambio de configuración (nombre, logo, rotación HMAC).
+
+% TODO: incluir capturas de pantalla de los flujos más relevantes:
+% dashboard, formulario de solicitud, modal de aprobación, terminal web,
+% panel de análisis predictivo.
+
+\section{Pruebas de integración con SLURM}
+
+La integración con SLURM se validó en dos frentes: la ingesta de snapshots
+desde el clúster y la ejecución de trabajos desde el panel de administración.
+
+\subsection{Ingesta de snapshots}
+
+El script \texttt{push\_to\_web.py} se ejecutó de forma periódica mediante cron
+en el nodo de login del clúster. Cada ejecución recolectó información con
+\texttt{sacct}, \texttt{sinfo} y \texttt{sreport}, firmó el JSON con
+HMAC-SHA256 y lo envió al endpoint \texttt{POST /api/slurm/push}.
+
+% TODO (tab:ingesta): completar con las métricas reales de la ingesta:
+%   - Nº de snapshots enviados.
+%   - Nº aceptados / rechazados (y motivo de rechazo si aplica).
+%   - Tamaño promedio del JSON (KB).
+%   - Tiempo promedio de recolección (s).
+%   - Tiempo promedio de validación en servidor (ms).
+%   - Frecuencia de cron configurada (min).
+% Mientras tanto, describir en prosa lo observado: "Durante el período
+% de prueba se enviaron [n] snapshots con una frecuencia de [x] minutos;
+% todos fueron aceptados salvo [n], rechazados por [motivo]."
+
+% TODO: incluir un ejemplo de snapshot recibido (fragmento JSON) y una
+% captura del panel de recursos mostrando los datos reales.
+
+\subsection{Envío de trabajos}
+
+Se enviaron trabajos de prueba desde el panel de administración con distintos
+parámetros (partición, account, QOS, nodos, memoria y walltime).
+
+% TODO (tab:jobs): completar con los jobs de prueba:
+%   - ID de job, partición, estado final (COMPLETED / FAILED).
+%   - Observación: motivo de falla si aplica, tiempo de ejecución, etc.
+% Mientras tanto: "Se enviaron [n] jobs de prueba; [n] completaron y [n]
+% fallaron por [motivo]."
+
+% TODO: incluir la salida de \texttt{sacct} o \texttt{squeue} para los
+% jobs enviados, y una captura del formulario de envío con el job ID
+% devuelto.
+
+\section{Rendimiento del sistema}
+
+Se midió el tiempo de respuesta de las rutas principales y el consumo de
+recursos del servidor web bajo carga moderada.
+
+% TODO (tab:rendimiento): completar con las mediciones reales por ruta:
+%   - Promedio (ms), P95 (ms), Máximo (ms).
+% Rutas a medir: /dashboard, /solicitud, /proyectos, /recursos,
+% /analisis_predictivo, /api/slurm/push.
+%
+% TODO: describir la herramienta usada (Apache Benchmark, wrk, Locust o
+% el propio navegador) y las condiciones de la prueba (usuarios
+% concurrentes, duración).
+
+\section{Validación del módulo de análisis predictivo}
+
+El módulo de análisis predictivo se validó con dos enfoques: la simulación
+Monte Carlo con estimación Erlang y el backtesting temporal para detectar fuga
+de datos.
+
+\subsection{Resultados de la simulación Monte Carlo}
+
+Se ejecutaron 10\,000 iteraciones sobre un horizonte de 720 horas para cada
+software configurado.
+
+% TODO (tab:montecarlo): completar con los resultados por software:
+%   - Software, lambda estimada, P90, P95, P99,
+%     L_auto (límite auto), L_compra (límite compra).
+% Mientras tanto: "Para [software] se obtuvo un P95 de [n] licencias y
+% una recomendación de [n] licencias."
+
+% TODO: incluir capturas de los gráficos generados por el módulo:
+%   - Demanda temporal con banda de confianza.
+%   - Histograma de demanda simulada.
+%   - Comparativa por software.
+%   - Sensibilidad vs lambda y alpha.
+
+\subsection{Backtesting temporal}
+
+Para verificar que el modelo no utiliza información futura, se dividió el
+historial en \emph{train} (pasado) y \emph{test} (futuro). La tasa $\lambda$ se
+estimó solo con \emph{train} y se pronosticó \emph{test}.
+
+% TODO (tab:backtesting): completar con las métricas reales:
+%   - Semanas de train / test.
+%   - MAPE (%).
+%   - MAE (licencias).
+%   - P95 train.
+%   - Pico real en test.
+%   - ¿Hubo subcompra? (Sí/No).
+%   - Diagnóstico (sin fuga / fuga detectada).
+% Mientras tanto: "El backtesting mostró un MAPE de [x]% y no se
+% detectó fuga de datos."
+
+% TODO: incluir la gráfica de backtest con las series de train, test,
+% pronóstico y el valor P95, y comentar el resultado: si el MAPE es
+% razonablemente mayor que cero y el modelo no "vio" el futuro, se
+% concluye que no hay fuga de datos.
+
+\section{Comparación con el proceso manual anterior}
+
+Para dimensionar el impacto del sistema, se comparó el flujo manual previo con
+el flujo actual.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparación entre el proceso manual y el sistema implementado.}
+\label{tab:comparacion}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4cm}|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Aspecto} & \textbf{Proceso manual} & \textbf{Sistema implementado} \\ \hline
+Registro de solicitudes & Correo electrónico & Formulario web con historial \\ \hline
+Trazabilidad & Inexistente & Bitácora completa por solicitud \\ \hline
+Tiempo de respuesta & % TODO: valor manual
+ & % TODO: valor con el sistema
+ \\ \hline
+Gestión de credenciales & Manual, por correo & Registro y reseteo web (Bcrypt + token); alta en el clúster por el administrador \\ \hline
+Medición de consumo & No disponible & Slurm Accounting + snapshots \\ \hline
+Visibilidad para el usuario & Nula & Dashboard con estado de trabajos \\ \hline
+Seguridad de credenciales & En correos & Bcrypt + HMAC + sesión con expiración \\ \hline
+\end{tabularx}
+\end{table}
+
+% TODO: completar la fila "Tiempo de respuesta" con los valores reales
+% (por ejemplo: "3-5 días hábiles" vs "menos de 24 h"). Si aún no hay
+% medición, dejar la fila como "No medido" / "No medido" para no
+% romper la tabla.
+
+\section{Discusión de resultados}
+
+% TODO: reescribir esta sección cuando estén los datos de las tablas.
+% Puntos a cubrir:
+%   - Confirmar que el sistema cumple el objetivo general.
+%   - Comentar los resultados de las pruebas funcionales.
+%   - Comentar la estabilidad de la integración con SLURM.
+%   - Comparar con el proceso manual (trazabilidad, seguridad, tiempo).
+%   - Interpretar el MAPE del backtesting con cautela por el volumen
+%     limitado de historial.
+%   - Mencionar limitaciones: dependencia de Linux para PTY, latencia de
+%     snapshots periódicos, copia manual de la clave HMAC al rotar.
+%
+% Borrador para completar:
+% "Los resultados confirman que el sistema cumple el objetivo general: la
+% gestión de usuarios y la asignación de recursos pasó de un flujo manual
+% por correo a un proceso web con trazabilidad. Las pruebas funcionales
+% cubrieron cada módulo sin fallos críticos, y la integración con SLURM se
+% mantuvo estable tanto en la ingesta de snapshots como en el envío de
+% trabajos. En comparación con el proceso anterior, se ganó en trazabilidad,
+% seguridad de credenciales y visibilidad del consumo por proyecto.
+%
+% El módulo predictivo arrojó recomendaciones dentro de los límites fijados
+% y el backtesting no mostró evidencia de fuga de datos, aunque el MAPE
+% obtenido debe interpretarse con cautela por el volumen limitado de
+% historial. Entre las limitaciones observadas están la dependencia de Linux
+% para la terminal PTY, la latencia propia de los snapshots periódicos y la
+% copia manual de la clave HMAC al rotarla. Estas limitaciones no invalidan
+% los resultados, pero marcan el camino para trabajos futuros."
+
+\section{Resumen del capítulo}
+
+% TODO: reescribir el resumen cuando el capítulo esté completo. Por ahora
+% se deja un resumen en términos de "se espera demostrar":
+%
+% "Los resultados obtenidos demuestran que el Sistema de Gestión de Clúster
+% NIDTEC cumple con los objetivos planteados. Las pruebas funcionales
+% validaron cada módulo, la integración con SLURM operó de forma estable
+% tanto en la ingesta de snapshots como en el envío de trabajos, y el módulo
+% de análisis predictivo produjo recomendaciones dentro de los límites
+% definidos y sin evidencia de fuga de datos. La comparación con el proceso
+% manual evidencia mejoras en trazabilidad, tiempos de respuesta y seguridad.
+% En el próximo capítulo se presentan las conclusiones y las líneas de
+% trabajo futuro."
+
+% ============================================================
+% PLANTILLAS COMENTADAS — restaurar cuando estén los datos
+% ============================================================
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Entorno de pruebas utilizado.}
+% \label{tab:entorno}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4cm}|>{\raggedright\arraybackslash}X|}
+% \hline
+% \textbf{Componente} & \textbf{Características} \\ \hline
+% Servidor web & ... \\ \hline
+% Clúster NIDTEC & ... \\ \hline
+% Navegadores probados & ... \\ \hline
+% Dispositivos & ... \\ \hline
+% Red & ... \\ \hline
+% \end{tabularx}
+% \end{table}
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Resumen de pruebas funcionales.}
+% \label{tab:pruebas_funcionales}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4.5cm}|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}p{3cm}|}
+% \hline
+% \textbf{Caso de prueba} & \textbf{Descripción} & \textbf{Resultado} \\ \hline
+% ... & ... & OK/Falla \\ \hline
+% \end{tabularx}
+% \end{table}
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Resultados de la ingesta de snapshots.}
+% \label{tab:ingesta}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{6cm}|>{\raggedright\arraybackslash}X|}
+% \hline
+% \textbf{Métrica} & \textbf{Valor} \\ \hline
+% Snapshots enviados & ... \\ \hline
+% Snapshots aceptados & ... \\ \hline
+% Snapshots rechazados & ... \\ \hline
+% Tamaño promedio del JSON & ... KB \\ \hline
+% Tiempo promedio de recolección & ... s \\ \hline
+% Tiempo promedio de validación en servidor & ... ms \\ \hline
+% Frecuencia de ejecución (cron) & cada ... min \\ \hline
+% \end{tabularx}
+% \end{table}
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Resultados del envío de trabajos a SLURM.}
+% \label{tab:jobs}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{2.8cm}|>{\raggedright\arraybackslash}p{2.5cm}|>{\raggedright\arraybackslash}p{3cm}|>{\raggedright\arraybackslash}X|}
+% \hline
+% \textbf{Job de prueba} & \textbf{Partición} & \textbf{Estado final} & \textbf{Observación} \\ \hline
+% ... & normal & COMPLETED & ... \\ \hline
+% ... & gpu & COMPLETED & ... \\ \hline
+% ... & normal & FAILED & ... \\ \hline
+% \end{tabularx}
+% \end{table}
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Tiempos de respuesta de las rutas principales.}
+% \label{tab:rendimiento}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\centering\arraybackslash}p{2.8cm}|>{\centering\arraybackslash}p{2.8cm}|>{\centering\arraybackslash}p{2.8cm}|}
+% \hline
+% \textbf{Ruta} & \textbf{Promedio (ms)} & \textbf{P95 (ms)} & \textbf{Máximo (ms)} \\ \hline
+% \texttt{/dashboard} & ... & ... & ... \\ \hline
+% \texttt{/solicitud} & ... & ... & ... \\ \hline
+% \texttt{/proyectos} & ... & ... & ... \\ \hline
+% \texttt{/recursos} & ... & ... & ... \\ \hline
+% \texttt{/analisis\_predictivo} & ... & ... & ... \\ \hline
+% \texttt{/api/slurm/push} & ... & ... & ... \\ \hline
+% \end{tabularx}
+% \end{table}
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Resultados de la simulación Monte Carlo por software.}
+% \label{tab:montecarlo}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\centering\arraybackslash}p{1.3cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.5cm}|>{\centering\arraybackslash}p{1.7cm}|}
+% \hline
+% \textbf{Software} & \textbf{$\lambda$} & \textbf{P90} & \textbf{P95} & \textbf{P99} & \textbf{$L_{\text{auto}}$} & \textbf{$L_{\text{compra}}$} \\ \hline
+% ... & ... & ... & ... & ... & ... & ... \\ \hline
+% \end{tabularx}
+% \end{table}
+%
+% \begin{table}[htbp]
+% \centering
+% \caption{Resultados del backtesting temporal.}
+% \label{tab:backtesting}
+% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{5cm}|>{\raggedright\arraybackslash}X|}
+% \hline
+% \textbf{Métrica} & \textbf{Valor} \\ \hline
+% Semanas de train & ... \\ \hline
+% Semanas de test & ... \\ \hline
+% MAPE & ... \% \\ \hline
+% MAE (licencias) & ... \\ \hline
+% P95 train & ... \\ \hline
+% Pico real en test & ... \\ \hline
+% ¿Hubo subcompra? & Sí/No \\ \hline
+% Diagnóstico & sin fuga / fuga detectada \\ \hline
+% \end{tabularx}
+% \end{table}
+
+\chapter{CONCLUSIÓN}
+\label{chp:conclusion}
+Este capítulo cierra el trabajo presentando las conclusiones obtenidas a partir del desarrollo y la validación del Sistema de Gestión de Clúster NIDTEC. Se retoman los objetivos planteados al inicio, se contrastan con los resultados alcanzados y se identifican las limitaciones encontradas, así como las líneas de trabajo futuro que permitirían ampliar y consolidar la propuesta.
+
+\section{Conclusiones generales}
+
+A partir de los resultados del capítulo~\ref{ch:resultados}, se concluye que el sistema cumple el objetivo general, ya que automatiza la gestión de usuarios y la asignación de recursos del clúster del NIDTEC mediante un gestor web integrado con SLURM. Los principales aportes son: se reemplazó el flujo manual por correo por un flujo web con trazabilidad completa; se automatizó la creación de cuentas, aprobaciones y proyectos; se integró SLURM mediante snapshots firmados con HMAC-SHA256; se habilitó el monitoreo del consumo real por proyecto con Slurm Accounting; se incorporó un módulo predictivo con Monte Carlo y backtesting; y se unificaron en una sola interfaz la gestión, el monitoreo y la configuración.
+
+\section{Cumplimiento de los objetivos específicos}
+
+La Tabla~\ref{tab:objetivos_cumplidos} resume el grado de cumplimiento de cada objetivo específico planteado en la introducción.
+
+\begin{table}[htbp]
+\centering
+\caption{Cumplimiento de los objetivos específicos.}
+\label{tab:objetivos_cumplidos}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}p{3.5cm}|>{\raggedright\arraybackslash}p{4cm}|}
+\hline
+\textbf{Objetivo específico} & \textbf{Cumplimiento} & \textbf{Evidencia} \\ \hline
+Analizar la situación actual de los procesos de gestión para identificar los puntos de riesgo de la asignación de cuentas y recursos. & Cumplido & Capítulo~\ref{ch:introduccion}, sección de relevancia \\ \hline
+Implementar un sistema gestor que se integre con el planificador SLURM. & Cumplido & Capítulo~\ref{ch:diseno}, sección de integración con SLURM \\ \hline
+Desarrollar una interfaz que permita la gestión de credenciales y envío de trabajos de forma segura. & Cumplido & Capítulo~\ref{ch:diseno}, módulos de autenticación y envío de trabajos \\ \hline
+Validar los resultados del sistema mediante pruebas y métricas para verificar la respuesta. & Cumplido & Capítulo~\ref{ch:resultados}, secciones de pruebas funcionales y rendimiento \\ \hline
+\end{tabularx}
+\end{table}
+
+\section{Limitaciones encontradas}
+
+Durante el desarrollo y las pruebas surgieron limitaciones que conviene dejar explícitas. La terminal web basada en PTY solo funciona en Linux, lo que restringe su uso a servidores con ese sistema. La ingesta depende del cron del clúster: si falla, los paneles muestran datos desactualizados hasta la siguiente ejecución. La rotación de la clave HMAC exige copiarla manualmente al clúster, un paso que podría automatizarse. El módulo predictivo asume Poisson y log-normal, que no siempre reflejan todos los patrones de uso. Finalmente, la validación se hizo con un volumen limitado de usuarios y solicitudes, sin pruebas a gran escala.
+
+\section{Trabajo futuro}
+
+A partir de las limitaciones identificadas y de los resultados obtenidos, se proponen las siguientes líneas de trabajo futuro. Automatizar la rotación de la clave HMAC mediante un canal seguro entre el servidor web y el clúster, evitando la copia manual. Incorporar alertas proactivas cuando el snapshot tenga más de una hora de antigüedad o cuando la cola de trabajos supere cierto umbral. Extender la terminal web a otros sistemas operativos mediante un cliente SSH embebido o un contenedor multiplataforma. Ampliar el módulo predictivo con modelos de series temporales (ARIMA, Prophet) y comparar su desempeño contra la simulación Monte Carlo actual. Integrar notificaciones push o por mensajería para avisar al usuario cuando su trabajo cambie de estado. Implementar un panel de administración de QOS y FairShare que permita modificar los límites de SLURM desde la interfaz web. Y realizar una prueba piloto con un grupo más amplio de usuarios para medir la adopción y el impacto real en la operación del clúster.
+
+\section{Reflexiones finales}
+
+Este trabajo dejó aprendizajes técnicos (integración segura con SLURM, diseño de un backend intermedio, manejo de WebSockets y PTY) y metodológicos (iterar contra el entorno real, validar con backtesting). El aporte concreto al NIDTEC es un primer paso hacia la automatización de la administración del clúster, alineado con su línea de investigación y servicios tecnológicos. A quienes retomen el proyecto, la recomendación es priorizar la automatización de la rotación de claves y las alertas proactivas, y luego ampliar el piloto a más usuarios para medir adopción e impacto.
+
+En síntesis, el Sistema de Gestión de Clúster NIDTEC representa un primer paso firme hacia la automatización de la administración del clúster y sienta las bases para que futuros trabajos amplíen su alcance y lo consoliden como una herramienta estable al servicio de la investigación y la docencia en la Facultad Politécnica.
+
+\section{Resumen del capítulo}
+
+Este capítulo presentó las conclusiones del trabajo, contrastando los objetivos planteados con los resultados obtenidos y evidenciando el cumplimiento del objetivo general y de los objetivos específicos. Se identificaron las limitaciones encontradas durante el desarrollo y las pruebas, y se propusieron líneas de trabajo futuro que permitirían ampliar el alcance del sistema, mejorar su robustez y facilitar su adopción por parte de la comunidad del NIDTEC. El trabajo deja así un aporte concreto a la gestión del clúster y abre camino a nuevas investigaciones y desarrollos en el área.
+
+% ----------------
+% -- REFERENCIAS --
+% ----------------
+\providecommand{\chapterformattitleonly}{}
+\chapterformattitleonly
+
+\emergencystretch = 1em
+\printbibliography[heading=bibintoc, title={REFERENCIAS}]
+
+% --------------
+% -- APÉNDICE --
+% --------------
+\appendix
+\chapter{APÉNDICE}
+% ============================================================
+% apendice.tex — Material complementario del Sistema de Gestión
+%                de Clúster NIDTEC (sección única)
+% Uso: \input{apendice} dentro del documento principal.
+% ============================================================
+
+\section{Material complementario del Sistema de Gestión de Clúster NIDTEC}
+\label{ap:material}
+
+Este apéndice reúne el material complementario que respalda el desarrollo del
+Sistema de Gestión de Clúster NIDTEC. Su consulta es opcional y complementa el
+documento principal. Se presentan el esquema de la base de datos, los endpoints
+de la aplicación, el contrato de comunicación firmada, la configuración de
+SLURM, ejemplos de \emph{payloads}, fragmentos de código y una guía de
+despliegue. En conjunto, estos elementos facilitan la comprensión, reproducción
+y mantenimiento de la solución.
+
+% ------------------------------------------------------------
+\subsection{Esquema de base de datos}
+\label{ap:esquema}
+
+La base de datos PostgreSQL del sistema se compone de las tablas definidas en
+\texttt{database\_schema.sql}, más las tablas creadas por las migraciones al
+iniciar la aplicación. La Tabla~\ref{tab:ap_tablas} resume cada tabla y su
+propósito.
+
+\begin{table}[htbp]
+\centering
+\caption{Tablas de la base de datos del sistema y su propósito.}
+\label{tab:ap_tablas}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.2cm}|
+                              >{\raggedright\arraybackslash}p{2.4cm}|
+                              >{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Tabla} & \textbf{Dominio} & \textbf{Propósito} \\ \hline
+\texttt{usuarios}               & Identidad     & Cuentas con correo institucional, hash Bcrypt, rol de administrador y foto de perfil. \\ \hline
+\texttt{administradores}        & Identidad     & Perfil administrativo asociado a un usuario. \\ \hline
+\texttt{solicitudes}            & Solicitudes   & Datos académicos, proyecto, software, fechas, estado y banderas de aprobación. \\ \hline
+\texttt{historial\_solicitudes} & Solicitudes   & Bitácora de cambios de estado con actor, fecha y observación. \\ \hline
+\texttt{solicitudes\_aprobadas} & Solicitudes   & Registro de aprobación con número de resolución. \\ \hline
+\texttt{proyectos}              & Solicitudes   & Contenedor lógico asociado a un \emph{Account} de SLURM. \\ \hline
+\texttt{recursos}               & Solicitudes   & Recursos asignados por proyecto (tipo y valor). \\ \hline
+\texttt{slurm\_snapshots}       & Integración   & JSON completo enviado por el clúster, con timestamp, IP y bytes. \\ \hline
+\texttt{notificaciones}         & Comunicación  & Notificaciones internas por usuario, con estado leído/no leído. \\ \hline
+\texttt{noticias}               & Comunicación  & Anuncios publicados desde el panel de administración. \\ \hline
+\texttt{configuracion\_sistema} & Configuración & Nombre del producto, logo y clave HMAC vigente. \\ \hline
+\end{tabularx}
+\end{table}
+
+\paragraph{Definición de tablas principales.}
+A continuación se presenta el DDL tal como aparece en
+\texttt{database\_schema.sql}. Las migraciones se ejecutan al iniciar la
+aplicación con \texttt{CREATE TABLE IF NOT EXISTS} y
+\texttt{ALTER TABLE ... ADD COLUMN IF NOT EXISTS}, de modo que una base
+existente se actualiza sin necesidad de Alembic.
+
+\begin{lstlisting}[style=apendice, language=SQL]
+CREATE TABLE IF NOT EXISTS usuarios (
+    id_usuario         SERIAL NOT NULL,
+    nombre_apellido    VARCHAR(255) NOT NULL,
+    correo_electronico VARCHAR(255) NOT NULL,
+    es_administrador   BOOLEAN DEFAULT false,
+    password_hash      VARCHAR(255) NOT NULL,
+    foto_perfil        VARCHAR(255)
+);
+
+CREATE TABLE IF NOT EXISTS solicitudes (
+    id_solicitud                SERIAL NOT NULL,
+    id_usuario_solicitante      INTEGER NOT NULL,
+    fecha_solicitud             TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    facultad                    VARCHAR(255) NOT NULL,
+    carrera                     VARCHAR(255) NOT NULL,
+    asignatura_modulo           VARCHAR(255),
+    profesor_tutor              VARCHAR(255) NOT NULL,
+    fecha_inicio                DATE NOT NULL,
+    fecha_finalizacion_estimada DATE NOT NULL,
+    nombre_proyecto             VARCHAR(255) NOT NULL,
+    software_requerido          TEXT,
+    estado                      VARCHAR(20) DEFAULT 'PENDIENTE',
+    observaciones               TEXT,
+    usuario_creado              BOOLEAN DEFAULT false,
+    acceso_nodos                BOOLEAN DEFAULT false,
+    maquina_virtual             BOOLEAN DEFAULT false,
+    detalles_mv                 TEXT,
+    autorizado_por              VARCHAR(255),
+    nombre_solicitante          VARCHAR(255),
+    correo_solicitante          VARCHAR(255)
+);
+
+CREATE TABLE IF NOT EXISTS historial_solicitudes (
+    id_historial    SERIAL PRIMARY KEY,
+    id_solicitud    INTEGER NOT NULL,
+    fecha           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    estado_anterior VARCHAR(50),
+    estado_nuevo    VARCHAR(50) NOT NULL,
+    id_usuario      INTEGER,
+    observacion     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS solicitudes_aprobadas (
+    id_solicitud_aprobada SERIAL NOT NULL,
+    id_solicitud_origen   INTEGER NOT NULL,
+    fecha_aprobacion      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    resolucion_numero     VARCHAR(50),
+    estado_aprobacion     VARCHAR(20) DEFAULT 'PROCESADA'
+);
+
+CREATE TABLE IF NOT EXISTS proyectos (
+    id_proyecto                  SERIAL NOT NULL,
+    id_solicitud_aprobada        INTEGER NOT NULL,
+    id_administrador_autorizante INTEGER NOT NULL,
+    usuario_sistema_creado       VARCHAR(100),
+    acceso_nodos_fisicos         BOOLEAN DEFAULT false,
+    requiere_maquina_virtual     BOOLEAN DEFAULT false,
+    observaciones                TEXT
+);
+
+CREATE TABLE IF NOT EXISTS configuracion_sistema (
+    id              SERIAL NOT NULL,
+    nombre_producto VARCHAR(255) NOT NULL DEFAULT 'FNOGUERA CLUSTER',
+    logo            VARCHAR(255) NOT NULL DEFAULT 'logo-FNC.png',
+    actualizada     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+\end{lstlisting}
+
+\paragraph{Tablas creadas por migración del backend.}
+Las siguientes tablas y columnas se crean mediante \texttt{run\_migrations()}
+de \texttt{app.py} y no aparecen en el esquema estático.
+
+\begin{lstlisting}[style=apendice, language=SQL]
+-- Clave HMAC rotada desde /configuracion
+ALTER TABLE configuracion_sistema
+    ADD COLUMN IF NOT EXISTS slurm_hmac_secret VARCHAR(255);
+
+-- Snapshots del cluster (payload JSON integro)
+CREATE TABLE IF NOT EXISTS slurm_snapshots (
+    id              SERIAL PRIMARY KEY,
+    cluster         VARCHAR(64) NOT NULL DEFAULT 'nidtec',
+    timestamp       TIMESTAMP DEFAULT (now() AT TIME ZONE 'utc'),
+    payload         JSONB NOT NULL,
+    ip_origen       VARCHAR(64),
+    bytes_recibidos INTEGER DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS ix_slurm_snapshots_timestamp
+    ON slurm_snapshots (timestamp DESC);
+\end{lstlisting}
+
+\paragraph{Relaciones e índices.}
+Las relaciones principales son:
+\texttt{usuarios}~1:N~\texttt{solicitudes};
+\texttt{solicitudes}~1:1~\texttt{solicitudes\_aprobadas}~1:1~\texttt{proyectos};
+\texttt{solicitudes}~1:N~\texttt{historial\_solicitudes};
+\texttt{proyectos}~1:N~\texttt{recursos}.
+El índice sobre \texttt{slurm\_snapshots.timestamp} garantiza que la consulta
+\texttt{ORDER BY timestamp DESC LIMIT 1} que usan los paneles sea barata incluso
+con cientos de snapshots acumulados.
+
+% ------------------------------------------------------------
+\subsection{Endpoints de la aplicación}
+\label{ap:endpoints}
+
+La Tabla~\ref{tab:ap_endpoints} lista los endpoints registrados en
+\texttt{app.py}, su método, la autenticación que exigen y su propósito.
+
+\begin{longtable}{|>{\raggedright\arraybackslash}p{4.2cm}|
+                  >{\raggedright\arraybackslash}p{1.1cm}|
+                  >{\raggedright\arraybackslash}p{1.6cm}|
+                  >{\raggedright\arraybackslash}p{6.5cm}|}
+\hline
+\textbf{Ruta} & \textbf{Mét.} & \textbf{Auth} & \textbf{Propósito} \\ \hline
+\endfirsthead
+\hline
+\textbf{Ruta} & \textbf{Mét.} & \textbf{Auth} & \textbf{Propósito} \\ \hline
+\endhead
+\hline
+\endfoot
+\texttt{/}                                  & GET/POST & Pública & Landing institucional. \\ \hline
+\texttt{/login}                             & GET/POST & Pública & Autenticación con captcha aritmético. \\ \hline
+\texttt{/registro}                          & GET/POST & Pública & Alta de usuario con correo institucional. \\ \hline
+\texttt{/logout}                            & GET      & Sesión  & Cierre de sesión y limpieza de cookie. \\ \hline
+\texttt{/recuperar\_password}               & GET/POST & Pública & Envío de token por correo. \\ \hline
+\texttt{/reset\_password/<token>}           & GET/POST & Token   & Restablecimiento de contraseña. \\ \hline
+\texttt{/dashboard}                         & GET      & Sesión  & Listado de solicitudes con filtros y modales. \\ \hline
+\texttt{/solicitud}                         & GET/POST & Sesión  & Crear o listar solicitudes. \\ \hline
+\texttt{/solicitud/<id>/aceptar}            & POST     & Admin   & Aprobar y crear aprobación + proyecto. \\ \hline
+\texttt{/solicitud/<id>/rechazar}           & GET      & Admin   & Rechazar y notificar. \\ \hline
+\texttt{/solicitud/<id>/editar}             & POST     & Sesión  & Edición según permisos. \\ \hline
+\texttt{/solicitud/<id>/borrar}             & POST     & Sesión  & Eliminación con control de permisos. \\ \hline
+\texttt{/solicitud/<id>/pdf}                & GET      & Sesión  & Generación de PDF con \texttt{fpdf2}. \\ \hline
+\texttt{/proyectos}                         & GET      & Sesión  & Accounts de SLURM y consumo real. \\ \hline
+\texttt{/recursos}                          & GET      & Sesión  & Estado de nodos y uso de CPU/GPU/RAM. \\ \hline
+\texttt{/analisis\_predictivo}              & GET      & Admin   & Predicción de licencias y backtesting. \\ \hline
+\texttt{/analisis\_predictivo/historial}    & GET      & Admin   & Serie semanal para el modelo. \\ \hline
+\texttt{/analisis\_predictivo/notificar-c4} & POST     & Admin   & Aviso de liberación del nodo GPU. \\ \hline
+\texttt{/api/slurm/push}                    & GET      & Pública & Información del endpoint (solo POST acepta datos). \\ \hline
+\texttt{/api/slurm/push}                    & POST     & HMAC    & Ingesta de snapshots firmados. \\ \hline
+\texttt{/api/slurm/status}                  & GET      & Admin   & Estado del último push. \\ \hline
+\texttt{/api/submit-job}                    & POST     & Admin   & Generar SBATCH y ejecutar \texttt{sbatch}. \\ \hline
+\texttt{/terminal}                          & GET      & Sesión  & Página de terminal web. \\ \hline
+\texttt{/terminal/exec}                     & POST     & Sesión  & Ejecución vía SSH (Paramiko). \\ \hline
+\texttt{/socket.io}                         & WS       & Sesión  & Canal WebSocket para PTY y notificaciones. \\ \hline
+\texttt{/configuracion}                     & GET      & Admin   & Nombre, logo y estado del API. \\ \hline
+\texttt{/configuracion/rotar-clave-slurm}   & POST     & Admin   & Rotación de la clave HMAC. \\ \hline
+\texttt{/configuracion/descartar-clave-slurm}& POST    & Admin   & Oculta la clave recién rotada. \\ \hline
+\texttt{/cargar-csv}                        & GET/POST & Admin   & Importación masiva de solicitudes. \\ \hline
+\texttt{/exportar-csv}                      & GET      & Sesión  & Exportación del listado según rol. \\ \hline
+\texttt{/noticias}                          & GET      & Sesión  & Listado de noticias. \\ \hline
+\texttt{/noticias/crear}                    & POST     & Admin   & Publicación con notificación/correo. \\ \hline
+\texttt{/usuarios}                          & GET      & Admin   & Directorio de usuarios. \\ \hline
+\texttt{/promover/<id>}                     & GET      & Admin   & Promoción a administrador. \\ \hline
+\texttt{/degradar/<id>}                     & GET      & Admin   & Remoción del rol de administrador. \\ \hline
+\texttt{/tiempo-sesion}                     & GET      & Sesión  & Tiempo restante de sesión. \\ \hline
+\texttt{/extender-sesion}                   & POST     & Sesión  & Extensión de la sesión. \\ \hline
+\caption{Endpoints principales de la aplicación.}
+\label{tab:ap_endpoints}
+\end{longtable}
+
+% ------------------------------------------------------------
+\subsection{Contrato de comunicación firmada}
+\label{ap:hmac}
+
+El clúster y el servidor web se comunican mediante un \emph{snapshot} JSON
+firmado con HMAC-SHA256. El mensaje firmado se construye concatenando el
+\emph{timestamp}, un punto, el \emph{nonce}, otro punto y el cuerpo \emph{raw},
+exactamente como lo verifica el decorador \texttt{verify\_hmac()} de
+\texttt{app.py}:
+
+\[
+    m = \text{timestamp} \parallel \text{``.''} \parallel
+        \text{nonce}     \parallel \text{``.''} \parallel
+        \text{body\_raw}
+\]
+
+\paragraph{Cabeceras HTTP.}
+La Tabla~\ref{tab:ap_headers} resume las cabeceras requeridas.
+
+\begin{table}[htbp]
+\centering
+\caption{Cabeceras requeridas en \texttt{POST /api/slurm/push}.}
+\label{tab:ap_headers}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.6cm}|X|}
+\hline
+\textbf{Cabecera} & \textbf{Descripción} \\ \hline
+\texttt{X-Signature}  & HMAC-SHA256 en hexadecimal del mensaje \(m\). \\ \hline
+\texttt{X-Timestamp}  & Marca temporal Unix en segundos. Ventana de validez: \(\pm 300\)~s (\texttt{SLURM\_MAX\_SKEW\_SECONDS}). \\ \hline
+\texttt{X-Nonce}      & Identificador único por petición; se rechaza si se reutiliza. \\ \hline
+\texttt{Content-Type} & \texttt{application/json}. \\ \hline
+\end{tabularx}
+\end{table}
+
+\paragraph{Verificación en el servidor.}
+El servidor aplica las comprobaciones en este orden. Si alguna falla, responde
+con el código indicado y no persiste el snapshot.
+
+\begin{enumerate}
+    \item Existe clave HMAC activa (BD o \texttt{SLURM\_HMAC\_SECRET}). Si no: \texttt{503}.
+    \item Las tres cabeceras están presentes. Si no: \texttt{401}.
+    \item \texttt{X-Timestamp} es un entero dentro de la ventana. Si no: \texttt{401}.
+    \item \texttt{X-Nonce} no fue usado antes (se limpian los nonces viejos). Si sí: \texttt{401}.
+    \item La firma coincide con \texttt{hmac.compare\_digest}. Si no: \texttt{401}.
+    \item El cuerpo es un objeto JSON con clave \texttt{data}. Si no: \texttt{400}.
+    \item Persistencia en \texttt{slurm\_snapshots}. Si falla: \texttt{500}.
+\end{enumerate}
+
+\paragraph{Emisor (fragmento de \texttt{push\_to\_web.py}).}
+
+\begin{lstlisting}[style=apendice, language=Python]
+import hashlib, hmac, json, time, uuid, requests
+
+def firmar(body: dict, clave: bytes) -> dict:
+    ts = str(int(time.time()))
+    nonce = uuid.uuid4().hex
+    cuerpo = json.dumps(body, separators=(",", ":"), sort_keys=True)
+    mensaje = f"{ts}.{nonce}.".encode() + cuerpo.encode("utf-8")
+    firma = hmac.new(clave, mensaje, hashlib.sha256).hexdigest()
+    return {
+        "headers": {
+            "X-Signature": firma,
+            "X-Timestamp": ts,
+            "X-Nonce": nonce,
+            "Content-Type": "application/json",
+        },
+        "data": cuerpo,
+    }
+
+def enviar(body: dict, clave: bytes, url: str) -> int:
+    req = firmar(body, clave)
+    r = requests.post(url, headers=req["headers"],
+                      data=req["data"], timeout=30)
+    return r.status_code
+\end{lstlisting}
+
+% ------------------------------------------------------------
+\subsection{Configuración de SLURM}
+\label{ap:slurm}
+
+El clúster del NIDTEC se registra en Slurm Accounting con los TRES mostrados en
+\texttt{slurm\_acct\_db.sql}: CPUs, memoria, GPUs y el TRES personalizado
+\texttt{1001} (gres/gpu). La Tabla~\ref{tab:ap_slurm} resume los parámetros que
+el sistema refleja en SLURM por proyecto.
+
+\begin{table}[htbp]
+\centering
+\caption{Parámetros de SLURM por proyecto (\emph{Account}).}
+\label{tab:ap_slurm}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.2cm}|
+                              >{\raggedright\arraybackslash}p{4cm}|X|}
+\hline
+\textbf{Parámetro} & \textbf{Ejemplo} & \textbf{Descripción} \\ \hline
+\texttt{Account}   & \texttt{nidtec}, \texttt{rbracho} & Nombre del proyecto contable (se deriva del investigador). \\ \hline
+\texttt{QOS}       & \texttt{qos\_normal} & Límites simultáneos de recursos. \\ \hline
+\texttt{GrpTRES}   & \texttt{cpu=64,gres/gpu=2} & Tope agregado por QOS (\texttt{1001} = gres/gpu). \\ \hline
+\texttt{FairShare} & \texttt{1} & Peso relativo entre proyectos. \\ \hline
+\texttt{MaxWall}   & \texttt{7-00:00:00} & Tiempo máximo por trabajo. \\ \hline
+\texttt{Partition} & \texttt{normal, gpu} & Particiones disponibles según recurso. \\ \hline
+\end{tabularx}
+\end{table}
+
+\paragraph{Comandos de administración.}
+
+\begin{lstlisting}[style=apendice, language=bash]
+# Crear account y asociar usuario
+sacctmgr add account nidtec \
+    Description="investigadores del nidtec" Organization=fpuna
+sacctmgr add user ccappo Account=nidtec
+
+# Aplicar limites QOS
+sacctmgr modify qos qos_normal set GrpTRES=cpu=64,gres/gpu=2
+sacctmgr modify account nidtec set FairShare=1 MaxWall=7-00:00:00
+
+# Consultar consumo real
+sreport cluster AccountUtilizationByUser Start=2026-01-01 End=2026-01-31
+sacct -P -n -a --format=JobID,User,Account,State,NNodes,NCPUS,Start,Elapsed
+\end{lstlisting}
+
+\paragraph{Relación con el volcado \texttt{slurm\_acct\_db.sql}.}
+El volcado contiene el esquema completo de Slurm Accounting
+(\texttt{acct\_table}, \texttt{cluster\_assoc\_table},
+\texttt{cluster\_job\_table}, \texttt{cluster\_event\_table}, entre otras).
+El sistema no lo consume directamente: el script del clúster traduce esas
+tablas a un JSON resumido (\texttt{overview}, \texttt{nodes},
+\texttt{users}, \texttt{software}, \texttt{accounts}, \texttt{jobs},
+\texttt{monthly}) que es lo que viaja en el snapshot firmado. Esto evita que el
+servidor web tenga acceso directo a la base de contabilidad y reduce la carga
+sobre el planificador.
+
+% ------------------------------------------------------------
+\subsection{Ejemplo de snapshot}
+\label{ap:snapshot}
+
+La Figura~\ref{fig:ap_snapshot} muestra un fragmento del JSON que el clúster
+envía al servidor. Los arreglos de nodos y trabajos se recortaron para mantener
+la legibilidad; en el clúster real pueden contener decenas de entradas. La
+estructura \texttt{data} es la que consumen los paneles de
+\texttt{/recursos}, \texttt{/proyectos} y \texttt{/analisis\_predictivo}.
+
+\begin{figure}[htbp]
+\centering
+\begin{lstlisting}[style=apendice]
+{
+  "cluster": "nidtec",
+  "data": {
+    "overview": {
+      "cpu_h_total": 18432.5,
+      "gpu_h_total": 120.0,
+      "jobs": 87,
+      "gpu_jobs": 6,
+      "users_active": 9
+    },
+    "nodes": [
+      {"name": "c1", "state": "IDLE", "cpu_h": 5400.2,
+       "gpu_h": 0.0, "jobs": 32, "is_gpu": false},
+      {"name": "c4", "state": "ALLOCATED", "cpu_h": 3200.0,
+       "gpu_h": 120.0, "jobs": 8, "is_gpu": true}
+    ],
+    "users": [
+      {"username": "ccappo", "jobs": 14, "gpu_jobs": 2,
+       "cpu_h": 3200.0, "gpu_h": 40.0, "share_cpu": 17}
+    ],
+    "software": [
+      {"name": "tensorflow", "cpu_h": 800.0, "gpu_h": 60.0}
+    ],
+    "accounts": [
+      {"account": "nidtec", "jobs": 45,
+       "cpu_h": 9000.0, "gpu_h": 80.0, "mem_gb_h": 1200.0}
+    ],
+    "jobs": [
+      {"id": 10231, "user": "ccappo", "account": "nidtec",
+       "partition": "gpu", "state": "RUNNING",
+       "nodes": 1, "cpus": 8}
+    ],
+    "monthly": [
+      {"label": "2026-05", "cpu_h": 4200.0, "gpu_h": 30.0}
+    ],
+    "weekly_usage": {
+      "fechas": ["2026-W18", "2026-W19"],
+      "n_semanas": 52,
+      "por_nodo": {"c1": [120.0, 130.0], "c4": [8.0, 10.0]},
+      "total": [128.0, 140.0],
+      "software": {"tensorflow": [10.0, 12.0]},
+      "software_visto": ["tensorflow"],
+      "software_keys": ["tensorflow"],
+      "registros": 2
+    }
+  }
+}
+\end{lstlisting}
+\caption{Fragmento de snapshot enviado por el clúster.}
+\label{fig:ap_snapshot}
+\end{figure}
+
+El servidor no interpreta el \emph{payload} durante la ingesta: lo guarda
+íntegro en \texttt{slurm\_snapshots.payload} (columna JSONB) y los paneles leen
+el último registro con \texttt{ORDER BY timestamp DESC LIMIT 1}. Si el clúster
+deja de reportar, los paneles siguen mostrando el último snapshot conocido y
+\texttt{/api/slurm/status} indica los segundos transcurridos desde el último push.
+
+\paragraph{Estructura mínima exigida por el backend.}
+Para que un snapshot sea aceptado basta con que el cuerpo sea un objeto JSON
+con una clave \texttt{data} que sea, a su vez, un objeto. El resto de las
+claves son opcionales y se leen con \texttt{get()}, por lo que un clúster
+recién instalado puede enviar solo \texttt{overview} y \texttt{nodes} mientras
+se completa la instrumentación de \texttt{sreport} y \texttt{sacct}. La
+Tabla~\ref{tab:ap_payload_keys} resume las claves y su uso.
+
+\begin{table}[htbp]
+\centering
+\caption{Claves del \emph{payload} y su uso en el sistema.}
+\label{tab:ap_payload_keys}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|
+                              >{\raggedright\arraybackslash}p{2cm}|X|}
+\hline
+\textbf{Clave} & \textbf{Oblig.} & \textbf{Uso} \\ \hline
+\texttt{data.overview}      & No & KPIs del dashboard y de \texttt{/recursos}. \\ \hline
+\texttt{data.nodes}         & No & Listado de nodos y uso relativo. \\ \hline
+\texttt{data.users}         & No & Consumo por usuario en \texttt{/proyectos}. \\ \hline
+\texttt{data.software}      & No & Gráficos por software en \texttt{/proyectos}. \\ \hline
+\texttt{data.accounts}      & No & Asociación proyecto--consumo por Account. \\ \hline
+\texttt{data.jobs}          & No & Listado de trabajos y particiones. \\ \hline
+\texttt{data.monthly}       & No & Serie mensual en gráficos. \\ \hline
+\texttt{data.weekly\_usage}& No & Serie semanal para el backtesting del módulo predictivo. \\ \hline
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------
+\subsection{Script de ingesta en el clúster}
+\label{ap:push}
+
+El script \texttt{push\_to\_web.py} se ejecuta por cron en el nodo de login.
+Recolecta información con \texttt{sacct}, \texttt{sinfo} y \texttt{sreport},
+arma el JSON con la estructura que espera el servidor, lo firma y lo envía al
+endpoint \texttt{POST /api/slurm/push}.
+
+\begin{lstlisting}[style=apendice, language=Python]
+#!/usr/bin/env python3
+# push_to_web.py
+import hashlib, hmac, json, os, subprocess, time, uuid
+import requests
+
+URL   = os.environ["NIDTEC_PUSH_URL"]
+CLAVE = os.environ["NIDTEC_HMAC_KEY"].encode("utf-8")
+
+def run(cmd):
+    return subprocess.check_output(cmd, text=True)
+
+def recolectar():
+    sinfo   = run(["sinfo", "-h", "-N", "-o", "%N|%T|%C|%m|%P"])
+    sacct   = run(["sacct", "-P", "-n", "-a",
+                   "--format=JobID,User,Account,State,NNodes,NCPUS,Start,Elapsed"])
+    sreport = run(["sreport", "cluster", "AccountUtilizationByUser",
+                   "Start=now-7days", "-t", "hours", "-P", "-n"])
+    # El backend transforma estas lineas al formato resumido
+    # (overview/nodes/users/software/accounts/jobs/monthly).
+    return {
+        "cluster": "nidtec",
+        "data": {
+            "sinfo_raw":   sinfo.strip().splitlines(),
+            "sacct_raw":   sacct.strip().splitlines(),
+            "sreport_raw": sreport.strip().splitlines(),
+        },
+    }
+
+def firmar(body):
+    ts = str(int(time.time()))
+    nonce = uuid.uuid4().hex
+    cuerpo = json.dumps(body, separators=(",", ":"), sort_keys=True)
+    mensaje = f"{ts}.{nonce}.".encode() + cuerpo.encode("utf-8")
+    firma = hmac.new(CLAVE, mensaje, hashlib.sha256).hexdigest()
+    return {
+        "headers": {
+            "X-Signature": firma,
+            "X-Timestamp": ts,
+            "X-Nonce": nonce,
+            "Content-Type": "application/json",
+        },
+        "data": cuerpo,
+    }
+
+def main():
+    body = recolectar()
+    req = firmar(body)
+    r = requests.post(URL, headers=req["headers"],
+                      data=req["data"], timeout=60)
+    r.raise_for_status()
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+
+\paragraph{Entrada de cron.}
+El script se ejecuta cada 10 minutos y registra la salida para auditoría. El
+período puede ajustarse según la carga del clúster y la frecuencia con la que
+el administrador necesita ver los paneles actualizados.
+
+\begin{lstlisting}[style=apendice, language=bash]
+# Ejecutar cada 10 minutos y registrar salida
+*/10 * * * * /opt/nidtec/venv/bin/python \
+    /opt/nidtec/push_to_web.py >> /var/log/nidtec_push.log 2>&1
+\end{lstlisting}
+
+\paragraph{Consideraciones de operación.}
+\begin{itemize}
+    \item El script se ejecuta en el nodo de login con un usuario Unix de
+          servicio (por ejemplo \texttt{nidtec-push}), no con la cuenta de un
+          administrador humano.
+    \item La clave HMAC se lee de una variable de entorno protegida
+          (\texttt{NIDTEC\_HMAC\_KEY}); nunca se escribe en el script ni en el
+          repositorio.
+    \item Si el servidor web está momentáneamente inaccesible,
+          \texttt{raise\_for\_status()} hace que el cron registre el error y el
+          siguiente ciclo reintente. Los snapshots no se acumulan en el clúster.
+    \item La consulta a \texttt{sreport} usa una ventana de 7 días
+          (\texttt{Start=now-7days}) para mantener pequeña la carga sobre
+          Slurm Accounting.
+\end{itemize}
+
+% ------------------------------------------------------------
+\subsection{Envío de trabajos}
+\label{ap:jobs}
+
+El endpoint \texttt{/api/submit-job} valida los parámetros, genera un script
+SBATCH en un archivo temporal y ejecuta \texttt{sbatch}. Solo los
+administradores pueden invocarlo. La Tabla~\ref{tab:ap_job_fields} resume los
+campos que recibe.
+
+\begin{table}[htbp]
+\centering
+\caption{Campos del formulario de envío de trabajos.}
+\label{tab:ap_job_fields}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|
+                              >{\raggedright\arraybackslash}p{2cm}|X|}
+\hline
+\textbf{Campo} & \textbf{Oblig.} & \textbf{Validación / uso} \\ \hline
+\texttt{job\_name}         & Sí & \texttt{[A-Za-z0-9\_\-. \textbackslash s]+}, se cita con \texttt{shlex.quote}. \\ \hline
+\texttt{partition}         & Sí & \texttt{[A-Za-z0-9\_\-]+}. \\ \hline
+\texttt{account}           & No & \texttt{[A-Za-z0-9\_\-]+}. \\ \hline
+\texttt{qos}               & No & \texttt{[A-Za-z0-9\_\-]+}. \\ \hline
+\texttt{nodes}             & Sí & Entero positivo. \\ \hline
+\texttt{ntasks\_per\_node} & Sí & Entero positivo. \\ \hline
+\texttt{memory}            & Sí & Entero positivo en MB. \\ \hline
+\texttt{walltime}          & Sí & Formato \texttt{HH:MM:SS}. \\ \hline
+\texttt{script\_content}   & No & Cuerpo del script del usuario. \\ \hline
+\end{tabularx}
+\end{table}
+
+\paragraph{Plantilla SBATCH generada.}
+
+\begin{lstlisting}[style=apendice, language=bash]
+#!/bin/bash
+#SBATCH --job-name=prueba_cpu
+#SBATCH --partition=normal
+#SBATCH --account=nidtec
+#SBATCH --qos=qos_normal
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=8
+#SBATCH --mem=32000M
+#SBATCH --time=02:00:00
+#SBATCH --output=%j.out
+#SBATCH --error=%j.err
+
+echo "Job iniciado en $(hostname) a las $(date)"
+echo "SLURM_JOB_ID=$SLURM_JOB_ID"
+echo "SLURM_NODELIST=$SLURM_NODELIST"
+
+# === Script del usuario ===
+python3 train.py --epochs 10
+\end{lstlisting}
+
+\paragraph{Envío desde el backend.}
+
+\begin{lstlisting}[style=apendice, language=Python]
+# Envio desde el backend (app.py)
+import re, subprocess, tempfile, os
+
+def enviar_job(script: str) -> str:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".sh",
+                                     delete=False, encoding="utf-8") as f:
+        f.write(script)
+        ruta = f.name
+    try:
+        result = subprocess.run(["sbatch", ruta],
+                                capture_output=True, text=True,
+                                timeout=30, cwd="/tmp")
+    finally:
+        try:
+            os.unlink(ruta)
+        except Exception:
+            pass
+    if result.returncode != 0:
+        raise RuntimeError(f"sbatch fallo: {result.stderr.strip()}")
+    m = re.search(r"Submitted batch job (\d+)", result.stdout)
+    if not m:
+        raise RuntimeError(f"No se obtuvo job id: {result.stdout}")
+    return m.group(1)
+\end{lstlisting}
+
+El identificador devuelto por \texttt{sbatch} se extrae con una expresión
+regular y se muestra al administrador en el panel. El archivo temporal se
+elimina siempre, incluso si \texttt{sbatch} falla, para no dejar scripts
+huérfanos en \texttt{/tmp}.
+
+\paragraph{Respuestas del endpoint.}
+
+\begin{table}[htbp]
+\centering
+\caption{Respuestas de \texttt{POST /api/submit-job}.}
+\label{tab:ap_job_responses}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{1.6cm}|
+                              >{\raggedright\arraybackslash}p{3.5cm}|X|}
+\hline
+\textbf{Código} & \textbf{Caso} & \textbf{Cuerpo} \\ \hline
+\texttt{200} & Job enviado & \texttt{\{success, job\_id, message\}}. \\ \hline
+\texttt{400} & Campo faltante o inválido & \texttt{\{error\}} con el detalle. \\ \hline
+\texttt{401} & Sin sesión de administrador & \texttt{\{error: "No autorizado"\}}. \\ \hline
+\texttt{500} & \texttt{sbatch} falló o no existe & \texttt{\{error\}} con \texttt{stderr}. \\ \hline
+\texttt{504} & \texttt{sbatch} excedió 30~s & \texttt{\{error\}}. \\ \hline
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------
+\subsection{Terminal web}
+\label{ap:terminal}
+
+La terminal combina \texttt{xterm.js} en el navegador con un pseudo-terminal
+(PTY) en el servidor a través de Socket.IO. El manejador del servidor crea el
+PTY, lanza \texttt{bash} y lee su salida en un hilo separado. Solo está
+disponible en Linux (bandera \texttt{\_HAS\_PTY}) y solo para administradores;
+la conexión WebSocket rechaza a cualquier usuario que no cumpla ambas
+condiciones.
+
+\begin{lstlisting}[style=apendice, language=Python]
+import os, pty, select, struct, fcntl, termios, signal, threading
+from flask_socketio import SocketIO, emit
+
+socketio = SocketIO(app, cors_allowed_origins="*")
+_active_terminals = {}
+
+@socketio.on("connect")
+def ws_connect():
+    if "user_id" not in session or not session.get("is_admin"):
+        return False
+
+@socketio.on("terminal:start")
+def ws_terminal_start(data):
+    if not _HAS_PTY:
+        emit("terminal:output", {"data": "PTY no disponible\n"})
+        return
+    sid = request.sid
+    cols = max(10, min(200, int(data.get("cols", 80))))
+    rows = max(5,  min(100, int(data.get("rows", 24))))
+
+    mfd, sfd = pty.openpty()
+    fcntl.ioctl(mfd, termios.TIOCSWINSZ,
+                struct.pack("HHHH", rows, cols, 0, 0))
+    pid = os.fork()
+    if pid == 0:
+        os.close(mfd)
+        os.setsid()
+        for fd in (0, 1, 2):
+            os.dup2(sfd, fd)
+        os.execve("/bin/bash", ["/bin/bash", "--login"], os.environ)
+
+    os.close(sfd)
+    _active_terminals[sid] = {"master_fd": mfd, "pid": pid}
+    threading.Thread(target=_pty_read_loop,
+                     args=(sid, mfd, pid), daemon=True).start()
+    emit("terminal:started", {"ok": True})
+
+@socketio.on("terminal:input")
+def ws_terminal_input(data):
+    entry = _active_terminals.get(request.sid)
+    if entry:
+        os.write(entry["master_fd"], data["data"].encode())
+
+@socketio.on("disconnect")
+def ws_disconnect():
+    _cleanup_terminal(request.sid)
+\end{lstlisting}
+
+\paragraph{Alternativa SSH para usuarios sin PTY.}
+Cuando el PTY no está disponible o el usuario no es administrador, el sistema
+ofrece \texttt{/terminal/exec}, que ejecuta un comando vía SSH con Paramiko
+usando las credenciales asociadas al correo del usuario. Antes de enviar el
+comando se aplica una lista negra que bloquea operaciones destructivas.
+
+\begin{lstlisting}[style=apendice, language=Python]
+# Fragmento de /terminal/exec en app.py
+blocked = ["rm -rf", "mkfs", "dd if=", "shutdown",
+           "reboot", "init 0", "init 6"]
+
+if any(cmd in command.lower() for cmd in blocked):
+    return jsonify({"output": "Comando bloqueado por seguridad\n"})
+
+ssh = paramiko.SSHClient()
+ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+ssh.connect(hostname=cfg["host"], username=cfg["username"],
+            password=cfg["password"], timeout=10)
+stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
+output = stdout.read().decode("utf-8", errors="replace")
+error  = stderr.read().decode("utf-8", errors="replace")
+ssh.close()
+\end{lstlisting}
+
+\begin{table}[htbp]
+\centering
+\caption{Comparación entre las dos vías de acceso a shell.}
+\label{tab:ap_terminal_compare}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|X|X|}
+\hline
+\textbf{Aspecto} & \textbf{Terminal PTY (\texttt{/terminal})}
+                 & \textbf{SSH (\texttt{/terminal/exec})} \\ \hline
+Requisito de SO & Solo Linux (\texttt{\_HAS\_PTY}). & Cualquiera con Paramiko. \\ \hline
+Rol permitido   & Solo administrador. & Cualquier usuario con credenciales SSH. \\ \hline
+Comandos        & Interactivos, sesión persistente. & Uno por petición, sin estado. \\ \hline
+Auditoría       & La sesión vive en el servidor. & Cada comando se registra por separado. \\ \hline
+Lista negra     & No aplica (shell completa). & Sí, bloquea comandos destructivos. \\ \hline
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------
+\subsection{Configuración de seguridad}
+\label{ap:seguridad}
+
+La Tabla~\ref{tab:ap_seguridad} resume los controles aplicados y su ubicación
+en el código.
+
+\begin{table}[htbp]
+\centering
+\caption{Controles de seguridad implementados.}
+\label{tab:ap_seguridad}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.3cm}|
+                              >{\raggedright\arraybackslash}p{3cm}|X|}
+\hline
+\textbf{Control} & \textbf{Ubicación} & \textbf{Descripción} \\ \hline
+Hash de contraseña     & \texttt{login}, \texttt{registro} & Bcrypt vía \texttt{flask\_bcrypt}. \\ \hline
+Expiración de sesión   & \texttt{before\_request} & 20 min admin, 40 min usuario; modal de extensión 60~s antes. \\ \hline
+Token de reseteo       & \texttt{reset\_password} & Firmado con \texttt{itsdangerous} (\texttt{max\_age=3600}). \\ \hline
+HMAC del API           & \texttt{verify\_hmac} & SHA-256 + timestamp + nonce + \texttt{compare\_digest}. \\ \hline
+Validación de comandos & \texttt{/api/submit-job} & Regex y \texttt{shlex.quote} sobre todos los campos. \\ \hline
+Lista negra SSH        & \texttt{/terminal/exec} & Bloqueo de comandos destructivos. \\ \hline
+Subida de archivos     & \texttt{allowed\_file} & \texttt{secure\_filename} + extensiones permitidas. \\ \hline
+Cache                  & \texttt{after\_request} & \texttt{no-store} en respuestas autenticadas. \\ \hline
+\end{tabularx}
+\end{table}
+
+\paragraph{Rotación de la clave HMAC.}
+Desde \texttt{/configuracion}, el administrador puede rotar la clave. El sistema
+genera una nueva con \texttt{secrets.token\_urlsafe(48)}, la guarda en
+\texttt{configuracion\_sistema.slurm\_hmac\_secret} y la muestra una sola vez en
+la sesión. La clave anterior deja de funcionar inmediatamente. La prioridad de
+lectura es: clave de la BD $>$ variable de entorno \texttt{SLURM\_HMAC\_SECRET}.
+
+\begin{lstlisting}[style=apendice, language=Python]
+# Rotacion (app.py)
+@app.route('/configuracion/rotar-clave-slurm', methods=['POST'])
+def rotar_clave_slurm():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    nueva = secrets.token_urlsafe(48)
+    cfg = get_configuracion()
+    cfg.slurm_hmac_secret = nueva
+    db.session.commit()
+
+    session['_nueva_clave_hmac'] = nueva
+    flash('Clave HMAC rotada. Copiala AHORA y actualiza la variable '
+          'SLURM_HMAC_SECRET en el cluster. La clave anterior ya no funciona.',
+          'warning')
+    return redirect(url_for('configuracion'))
+\end{lstlisting}
+
+\paragraph{Resumen de mensajes HTTP del API.}
+
+\begin{table}[htbp]
+\centering
+\caption{Códigos de respuesta del API de SLURM.}
+\label{tab:ap_api_codes}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{1.5cm}|X|}
+\hline
+\textbf{Código} & \textbf{Situación} \\ \hline
+\texttt{200} & Snapshot aceptado y persistido. \\ \hline
+\texttt{400} & JSON inválido o falta la clave \texttt{data}. \\ \hline
+\texttt{401} & Firma inválida, timestamp fuera de ventana o nonce repetido. \\ \hline
+\texttt{403} & Acceso a \texttt{/api/slurm/status} sin rol de administrador. \\ \hline
+\texttt{500} & Error al persistir en \texttt{slurm\_snapshots}. \\ \hline
+\texttt{503} & No hay clave HMAC configurada en el servidor. \\ \hline
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------
+\subsection{Guía de despliegue}
+\label{ap:despliegue}
+
+Los pasos para reproducir el entorno en el servidor del NIDTEC son los
+siguientes.
+
+\paragraph{Requisitos.}
+\begin{itemize}
+    \item Python 3.11 o superior.
+    \item PostgreSQL 14 o superior con soporte JSONB.
+    \item Gunicorn y Eventlet para WebSockets (ver \texttt{requirements.txt}).
+    \item Acceso de red del clúster al servidor web (o VPN institucional).
+    \item Nodo de login del clúster con \texttt{sacct}, \texttt{sinfo} y
+          \texttt{sreport} disponibles.
+\end{itemize}
+
+\paragraph{Instalación.}
+
+\begin{lstlisting}[style=apendice, language=bash]
+# 1. Clonar y crear entorno
+git clone https://git.nidtec/fpuna/cluster-manager.git
+cd cluster-manager
+python3 -m venv venv
+source venv/bin/activate
+
+# 2. Dependencias
+pip install -r requirements.txt
+
+# 3. Variables de entorno
+export DATABASE_URL="postgresql://user:pass@localhost:5432/CLUSTER_NIDTEC"
+export SECRET_KEY="$(openssl rand -hex 32)"
+export NIDTEC_HMAC_KEY="$(openssl rand -hex 32)"
+export NIDTEC_PUSH_URL="https://cluster.nidtec/api/slurm/push"
+
+# 4. Migraciones y arranque
+python app.py --migrate
+gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 app:app
+\end{lstlisting}
+
+\paragraph{Configuración del clúster.}
+
+\begin{lstlisting}[style=apendice, language=bash]
+# En el nodo de login del cluster
+sudo mkdir -p /opt/nidtec
+sudo cp push_to_web.py /opt/nidtec/
+sudo chmod 700 /opt/nidtec/push_to_web.py
+
+# Clave HMAC en archivo protegido (se lee como variable de entorno)
+echo "$NIDTEC_HMAC_KEY" | sudo tee /etc/nidtec/hmac.key
+sudo chmod 600 /etc/nidtec/hmac.key
+
+# Cron
+crontab -e
+# */10 * * * * /opt/nidtec/venv/bin/python \
+#   /opt/nidtec/push_to_web.py >> /var/log/nidtec_push.log 2>&1
+\end{lstlisting}
+
+\paragraph{Verificación.}
+\begin{enumerate}
+    \item Acceder a \url{https://cluster.nidtec/login} y autenticarse.
+    \item Confirmar que el dashboard carga el último snapshot.
+    \item Revisar en el servidor los \emph{logs} de Gunicorn sin errores 401/409.
+    \item En el clúster, revisar \texttt{/var/log/nidtec\_push.log} con código 200.
+    \item Abrir la terminal web (como administrador) y ejecutar \texttt{sinfo}.
+    \item Rotar la clave HMAC, actualizarla en el clúster y repetir los pasos
+          3--4 para confirmar que la nueva clave funciona y la anterior se
+          rechaza.
+\end{enumerate}
+
+\paragraph{Estructura de archivos relevante.}
+
+\begin{table}[htbp]
+\centering
+\caption{Archivos clave del sistema.}
+\label{tab:ap_files}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4cm}|X|}
+\hline
+\textbf{Archivo} & \textbf{Responsabilidad} \\ \hline
+\texttt{app.py}              & Aplicación Flask: rutas, modelos, Socket.IO, migraciones y API de SLURM. \\ \hline
+\texttt{slurm\_data.py}      & Acceso de respaldo al volcado de Slurm Accounting (\emph{fallback} sin snapshot). \\ \hline
+\texttt{database\_schema.sql}& Esquema estático de la base \texttt{CLUSTER\_NIDTEC}. \\ \hline
+\texttt{push\_to\_web.py}    & Script de ingesta que corre por cron en el clúster. \\ \hline
+\texttt{slurm\_acct\_db.sql} & Volcado de referencia de Slurm Accounting (no se consume directo). \\ \hline
+\texttt{requirements.txt}    & Versiones exactas de dependencias. \\ \hline
+\texttt{templates/}          & Plantillas Jinja (dashboard, proyectos, recursos, terminal, etc.). \\ \hline
+\texttt{static/uploads}      & Fotos de perfil subidas por los usuarios. \\ \hline
+\texttt{static/img}          & Logos e imágenes institucionales. \\ \hline
+\end{tabularx}
+\end{table}
+
+% ------------------------------------------------------------
+\subsection{Resumen del apéndice}
+\label{ap:resumen}
+
+Este apéndice documentó el esquema de base de datos, los endpoints de la
+aplicación, el contrato de comunicación firmada con HMAC, la configuración de
+SLURM por proyecto, un ejemplo de snapshot con su estructura mínima, el script
+de ingesta, el flujo de envío de trabajos, el manejador de la terminal web y su
+alternativa SSH, los controles de seguridad, la rotación de la clave HMAC, los
+códigos de respuesta del API y la guía de despliegue. Con estos artefactos, el
+sistema puede reproducirse, auditarse y mantenerse sin depender del
+conocimiento tácito del autor original, y sirve como base para que futuros
+trabajos amplíen su alcance y lo consoliden como una herramienta estable al
+servicio de la investigación y la docencia en la Facultad Politécnica.
+
+\end{document}

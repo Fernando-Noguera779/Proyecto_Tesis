@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ config.nombre_producto }} - Panel de Errores</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/' + config.logo) }}">
+    <style>
+        .ubicacion-chip {
+            font-family: Consolas, "Courier New", monospace;
+            font-size: 0.82rem;
+            background: rgba(239, 68, 68, 0.12);
+            color: #f87171;
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            border-radius: 8px;
+            padding: 3px 9px;
+            display: inline-block;
+            white-space: nowrap;
+        }
+
+        .contexto-cell {
+            max-width: 260px;
+            font-size: 0.85rem;
+        }
+
+        .mensaje-cell {
+            max-width: 360px;
+            word-break: break-word;
+        }
+
+        .trace-box {
+            font-family: Consolas, "Courier New", monospace;
+            font-size: 0.78rem;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 300px;
+            overflow: auto;
+        }
+    </style>
+    <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
+</head>
+
+<body>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+    <nav class="navbar-institutional" id="sidebar">
+        <div class="navbar-brand-group">
+            <button class="navbar-toggle-btn" id="sidebarToggle" aria-label="Menú">☰</button>
+            <img src="{{ url_for('static', filename='img/' + config.logo) }}" alt="Logo" class="sidebar-logo">
+            <span class="logo-text">{{ config.nombre_producto }}</span>
+        </div>
+
+        {% if user %}
+        <div class="sidebar-user-section">
+            <a href="/perfil">
+                {% if user.foto_perfil and user.foto_perfil != 'default_avatar.png' %}
+                <img src="{{ url_for('static', filename='uploads/' + user.foto_perfil) }}" class="user-avatar" alt="avatar">
+                {% else %}
+                <img src="https://ui-avatars.com/api/?name={{ user.nombre_apellido }}&background=4f46e5&color=fff&size=36&rounded=true&bold=true" class="user-avatar" alt="avatar">
+                {% endif %}
+            </a>
+            <div class="user-info-text">
+                <p class="user-name">{{ user.nombre_apellido.split()[:2]|join(' ') }}</p>
+                <span class="badge user-badge" style="background:rgba(99,102,241,0.2);color:#818cf8;padding:2px 8px;align-self:flex-start">ADMIN</span>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="navbar-nav-group">
+            <a href="/dashboard" class="navbar-link"><i class="fas fa-chart-line"></i><span>Resumen</span></a>
+            <a href="/noticias" class="navbar-link"><i class="fas fa-newspaper"></i><span>Noticias</span></a>
+            <a href="/proyectos" class="navbar-link"><i class="fas fa-project-diagram"></i><span>Proyectos</span></a>
+            <a href="/recursos" class="navbar-link"><i class="fas fa-server"></i><span>Recursos</span></a>
+            <a href="/solicitud" class="navbar-link"><i class="fas fa-file-alt"></i><span>Solicitud</span></a>
+            <a href="/perfil" class="navbar-link"><i class="fas fa-user"></i><span>Perfil</span></a>
+            <a href="/terminal" class="navbar-link"><i class="fas fa-terminal"></i><span>Terminal SSH</span></a>
+            <a href="/admin/errores" class="navbar-link active"><i class="fas fa-bug"></i><span>Errores</span></a>
+        </div>
+
+        <div class="mt-auto" style="position:relative">
+            <button class="sidebar-pin-btn" id="sidebarPinBtn" title="Anclar sidebar">
+                <i class="fas fa-thumbtack"></i>
+            </button>
+        </div>
+    </nav>
+
+    <main class="main-content">
+        <div class="top-bar">
+            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
+                <i class="fas fa-moon"></i>
+            </button>
+            {% include '_notificaciones.html' %}
+            <a href="/logout" class="top-bar-btn logout" title="Salir">
+                <i class="fas fa-sign-out-alt"></i>
+            </a>
+        </div>
+
+        <header class="d-flex justify-content-between align-items-end mb-4">
+            <div>
+                <h2 class="fw-bold mb-1"><i class="fas fa-bug me-2" style="color:var(--primary-color)"></i>Panel de Errores</h2>
+                <p class="text-muted mb-0">Ubicación exacta (archivo:línea) de cada error detectado en el proyecto</p>
+            </div>
+            <form method="POST" action="{{ url_for('admin_errores_limpiar') }}" class="m-0"
+                onsubmit="return confirm('¿Vaciar todo el registro de errores? Esta acción no se puede deshacer.')">
+                <button type="submit" class="btn btn-outline-danger btn-sm">
+                    <i class="fas fa-trash-can me-1"></i> Vaciar registro
+                </button>
+            </form>
+        </header>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+        <div class="alert alert-{{ category }} glass-card border-0 mb-4" role="alert">{{ message }}</div>
+        {% endfor %}
+        {% endif %}
+        {% endwith %}
+
+        <div class="row g-4 mb-4">
+            <div class="col-md-4">
+                <div class="glass-card p-4 stat-card">
+                    <div class="d-flex align-items-center">
+                        <div class="bg-danger bg-opacity-10 p-3 rounded-3 me-3">
+                            <i class="fas fa-triangle-exclamation text-danger fa-lg"></i>
+                        </div>
+                        <div>
+                            <h3 class="fw-bold mb-0">{{ registros|length }}</h3>
+                            <p class="text-muted small mb-0">Errores mostrados</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="glass-card p-4 stat-card">
+                    <div class="d-flex align-items-center">
+                        <div class="bg-warning bg-opacity-10 p-3 rounded-3 me-3">
+                            <i class="fas fa-location-crosshairs text-warning fa-lg"></i>
+                        </div>
+                        <div>
+                            <h3 class="fw-bold mb-0">{{ resumen|length }}</h3>
+                            <p class="text-muted small mb-0">Ubicaciones distintas</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="glass-card p-4 stat-card">
+                    <div class="d-flex align-items-center">
+                        <div class="bg-info bg-opacity-10 p-3 rounded-3 me-3">
+                            <i class="fas fa-file-lines text-info fa-lg"></i>
+                        </div>
+                        <div>
+                            <h3 class="fw-bold mb-0">{{ limite }}</h3>
+                            <p class="text-muted small mb-0">Límite de la vista</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        {% if registros %}
+        <div class="glass-card p-4 mb-4">
+            <h5 class="fw-bold mb-3"><i class="fas fa-ranking-star me-2"></i>Dónde ocurren los errores</h5>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 custom-table">
+                    <thead>
+                        <tr>
+                            <th class="ps-3">Ubicación (archivo:línea)</th>
+                            <th class="pe-3 text-end">Cantidad</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ubicacion, cantidad in resumen|dictsort(by='value', reverse=true) %}
+                        <tr>
+                            <td class="ps-3"><span class="ubicacion-chip">{{ ubicacion }}</span></td>
+                            <td class="pe-3 text-end fw-bold">{{ cantidad }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="glass-card p-4">
+            <h5 class="fw-bold mb-3"><i class="fas fa-list me-2"></i>Detalle de errores</h5>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 custom-table">
+                    <thead>
+                        <tr>
+                            <th class="ps-3">Fecha</th>
+                            <th>Ubicación</th>
+                            <th>Tipo</th>
+                            <th>Mensaje</th>
+                            <th>Contexto</th>
+                            <th class="pe-3">Origen</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for r in registros %}
+                        <tr>
+                            <td class="ps-3 text-nowrap small">{{ r.fecha }}</td>
+                            <td>
+                                <a href="#" class="text-decoration-none" data-bs-toggle="collapse"
+                                    data-bs-target="#trace{{ loop.index }}">
+                                    <span class="ubicacion-chip">{{ r.archivo }}:{{ r.linea }}</span>
+                                </a>
+                                <div class="text-muted x-small mt-1">{{ r.funcion }}()</div>
+                            </td>
+                            <td><span class="badge bg-danger bg-opacity-75">{{ r.tipo }}</span></td>
+                            <td class="mensaje-cell">{{ r.mensaje }}</td>
+                            <td class="contexto-cell text-muted">{{ r.contexto or '—' }}</td>
+                            <td class="small text-muted">
+                                {% if r.ruta %}{{ r.ruta }}<br>{% endif %}
+                                {% if r.usuario %}<i class="fas fa-user me-1"></i>{{ r.usuario }}{% endif %}
+                            </td>
+                        </tr>
+                        {% if r.traceback %}
+                        <tr class="collapse" id="trace{{ loop.index }}">
+                            <td colspan="6" class="bg-black bg-opacity-25">
+                                <div class="trace-box p-2">{{ r.traceback }}</div>
+                            </td>
+                        </tr>
+                        {% endif %}
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% else %}
+        <div class="glass-card p-5 text-center">
+            <i class="fas fa-circle-check fa-3x mb-3" style="color:#22c55e"></i>
+            <h4 class="fw-bold mb-2">Sin errores registrados</h4>
+            <p class="text-muted mb-0">Todavía no se detectó ningún error en la carpeta del proyecto.</p>
+        </div>
+        {% endif %}
+    </main>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
+</body>
+
+</html>

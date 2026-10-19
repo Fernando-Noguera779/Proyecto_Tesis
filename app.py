@@ -13,6 +13,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 from datetime import datetime, timedelta
 import os
+import sys
 import subprocess
 import threading
 import shlex
@@ -32,6 +33,11 @@ import hmac
 import hashlib
 import secrets
 from functools import wraps
+
+# ── Sistema de detección de errores (reporta archivo:línea en la carpeta) ──
+from errores import (
+    registrar_error, leer_errores, limpiar_errores, resumen_por_ubicacion,
+)
 
 # Datos reales del clúster desde slurm_acct_db.sql (Slurm Accounting)
 import slurm_data
@@ -304,8 +310,8 @@ def _get_slurm_secret():
         cfg = get_configuracion()
         if cfg and cfg.slurm_hmac_secret:
             return cfg.slurm_hmac_secret.encode()
-    except Exception:
-        pass
+    except Exception as e:
+        registrar_error(e, contexto='_get_slurm_secret: leer clave HMAC desde la BD')
     if SLURM_HMAC_SECRET_ENV:
         return SLURM_HMAC_SECRET_ENV.encode()
     return None
@@ -317,8 +323,8 @@ def _get_slurm_secret_origen():
         cfg = get_configuracion()
         if cfg and cfg.slurm_hmac_secret:
             return 'bd'
-    except Exception:
-        pass
+    except Exception as e:
+        registrar_error(e, contexto='_get_slurm_secret_origen: consultar origen de la clave')
     return 'entorno' if SLURM_HMAC_SECRET_ENV else None
 
 
@@ -388,7 +394,8 @@ def get_slurm_status():
     try:
         ultimo = SlurmSnapshot.query.order_by(SlurmSnapshot.timestamp.desc()).first()
         total = SlurmSnapshot.query.count()
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='get_slurm_status: leer ultimo snapshot')
         return {
             'last_push': None, 'ip_origen': None, 'cluster': None,
             'total_recibidos': 0, 'segundos_desde_ultimo_push': None,
@@ -414,7 +421,8 @@ def get_latest_slurm_data():
     """
     try:
         ultimo = SlurmSnapshot.query.order_by(SlurmSnapshot.timestamp.desc()).first()
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='get_latest_slurm_data: leer ultimo snapshot')
         ultimo = None
 
     if not ultimo or not ultimo.payload:
@@ -424,7 +432,8 @@ def get_latest_slurm_data():
             breakdown['jobs'] = slurm_data.job_queue(limit=60)
             breakdown['_fuente'] = 'estatico'
             return slurm_data.overview(), breakdown, slurm_data.monthly_usage()
-        except Exception:
+        except Exception as e:
+            registrar_error(e, contexto='get_latest_slurm_data: datos estaticos de respaldo')
             return {}, {'nodes': [], 'users': [], 'software': [], 'totals': {},
                         'accounts': [], 'jobs': [], '_fuente': 'sin_datos'}, []
 
@@ -468,7 +477,8 @@ def inject_configuracion():
     try:
         cfg = get_configuracion()
         return {'config': cfg}
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='inject_configuracion: cargar configuracion del sistema')
         return {'config': {'nombre_producto': 'FNOGUERA CLUSTER', 'logo': 'logo-FNC.png'}}
 
 # ── Before request: verificar expiración de sesión ──────────────────
@@ -836,6 +846,7 @@ def nueva_solicitud():
 
             flash('Solicitud enviada correctamente', 'success')
         except Exception as e:
+            registrar_error(e, contexto='enviar_solicitud: guardar solicitud en la BD')
             db.session.rollback()
             flash(f'Error al enviar solicitud: {str(e)}', 'danger')
             
@@ -925,6 +936,7 @@ def aceptar_solicitud(id):
         flash(f'Solicitud #{id} aceptada. Registros creados en solicitudes_aprobadas y proyectos.', 'success')
 
     except Exception as e:
+        registrar_error(e, contexto='solicitud/aceptar: aprobar solicitud')
         db.session.rollback()
         flash(f'Error en la base de datos al procesar la aprobación: {str(e)}', 'danger')
 
@@ -1035,6 +1047,7 @@ def editar_solicitud(id):
         db.session.commit()
         flash(f'Solicitud #{id} actualizada correctamente', 'success')
     except Exception as e:
+        registrar_error(e, contexto='editar_solicitud: actualizar solicitud')
         db.session.rollback()
         flash(f'Error al editar solicitud: {str(e)}', 'danger')
 
@@ -1100,7 +1113,8 @@ def analisis_predictivo():
         monthly = slurm_data.monthly_usage()
         real_jobs = slurm_data.job_history(60)
         real_users = slurm_data.user_usage()
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='analisis_predictivo: cargar estadisticas de software/uso')
         sw_config, weekly, monthly, real_jobs, real_users = [], {}, [], [], []
 
     hoy = datetime.now().date()
@@ -1288,7 +1302,8 @@ def analisis_predictivo_historial():
                 return jsonify(resultado)
         resultado = slurm_data.weekly_usage(52)
         resultado['meta'] = {'segundos': None, 'stale': False, 'fresh': False}
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='uso_semanal: armar respuesta de uso semanal')
         resultado = {'fechas': [], 'n_semanas': 0, 'por_nodo': {},
                      'total': [], 'software': {}, 'software_visto': [],
                      'software_keys': [], 'registros': 0,
@@ -1550,9 +1565,10 @@ def proyectos():
             try:
                 real_accounts = slurm_data.account_usage()
                 real_jobs = slurm_data.job_queue(limit=60)
-            except Exception:
-                pass
-    except Exception:
+            except Exception as e:
+                registrar_error(e, contexto='dashboard: respaldo estatico slurm_data (accounts/jobs)')
+    except Exception as e:
+        registrar_error(e, contexto='dashboard: obtener datos del cluster')
         real_users, real_accounts, real_monthly, real_jobs = [], [], [], []
         real_overview = {}
         breakdown = {'users': [], 'software': [], 'nodes': [], 'totals': {}}
@@ -1732,7 +1748,8 @@ def recursos():
     try:
         overview, breakdown_live, monthly = get_latest_slurm_data()
         nodes_ctx = breakdown_live.get('nodes', [])
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='recursos: obtener datos del cluster')
         overview, nodes_ctx, monthly = {}, [], []
 
     last = monthly[-1] if monthly else {}
@@ -1809,8 +1826,8 @@ def recursos():
                     n['cpu_uso'] = min(int(cpu_live), 100)
                     n['estado'] = 'Activo'
                 recursos_data['fuente'] = 'SSH en vivo'
-        except Exception:
-            pass
+        except Exception as e:
+            registrar_error(e, contexto='recursos: consulta SSH en vivo del cluster')
 
     unread_count, unread_notifs = get_unread_notifications(user_id)
     
@@ -1854,7 +1871,8 @@ def actualizar_perfil():
         db.session.commit()
         session['user_name'] = user.nombre_apellido
         flash('Información de perfil actualizada', 'success')
-    except:
+    except Exception as e:
+        registrar_error(e, contexto='perfil: actualizar nombre/correo del usuario')
         db.session.rollback()
         flash('Error: El correo electrónico ya está en uso', 'danger')
         
@@ -2004,6 +2022,7 @@ def enviar_correo(destinatario, asunto, cuerpo_html):
         print(f"[CORREO] Enviado OK a {destinatario}")
         return True
     except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as e:
+        registrar_error(e, contexto=f'enviar_correo: autenticacion/desconexion SMTP ({destinatario})')
         codigo = getattr(e, 'smtp_code', None)
         detalle = getattr(e, 'smtp_error', None)
         if isinstance(detalle, bytes):
@@ -2016,9 +2035,11 @@ def enviar_correo(destinatario, asunto, cuerpo_html):
               f"y reemplazala en SMTP_PASSWORD.")
         return False
     except smtplib.SMTPException as e:
+        registrar_error(e, contexto=f'enviar_correo: error SMTP ({destinatario})')
         print(f"[CORREO] ERROR SMTP a {destinatario}: {type(e).__name__}: {e}")
         return False
     except Exception as e:
+        registrar_error(e, contexto=f'enviar_correo: error generico ({destinatario})')
         print(f"[CORREO] ERROR a {destinatario}: {type(e).__name__}: {e}")
         return False
 
@@ -2086,11 +2107,14 @@ def terminal_exec():
             output = 'Comando ejecutado correctamente (sin salida)\n'
         
         return jsonify({'output': output})
-    except paramiko.AuthenticationException:
+    except paramiko.AuthenticationException as e:
+        registrar_error(e, contexto='/terminal/exec: autenticacion SSH fallida')
         return jsonify({'output': 'Error: Autenticación SSH fallida\n'})
     except paramiko.SSHException as e:
+        registrar_error(e, contexto='/terminal/exec: excepcion SSH')
         return jsonify({'output': f'Error SSH: {str(e)}\n'})
     except Exception as e:
+        registrar_error(e, contexto='/terminal/exec: error de conexion SSH')
         return jsonify({'output': f'Error de conexión: {str(e)}\n'})
 
 def allowed_file(filename):
@@ -2281,7 +2305,8 @@ def api_slurm_push():
             for s in sobrantes:
                 db.session.delete(s)
             db.session.commit()
-    except Exception:
+    except Exception as e:
+        registrar_error(e, contexto='api_slurm_push: limpieza de snapshots antiguos')
         db.session.rollback()
 
     return jsonify({
@@ -2508,13 +2533,15 @@ def cargar_csv():
                 insertadas += 1
 
             except Exception as e:
+                registrar_error(e, contexto=f'cargar_csv: fila {idx}')
                 errores.append(f'Fila {idx}: {str(e)}')
                 omitidas += 1
                 continue
 
         try:
             db.session.commit()
-        except Exception:
+        except Exception as e:
+            registrar_error(e, contexto='cargar_csv: commit final de la importacion')
             db.session.rollback()
             errores.append('Error al guardar en la base de datos. Operación revertida.')
             insertadas = 0
@@ -2605,6 +2632,7 @@ def borrar_todas_solicitudes():
         db.session.commit()
         flash('Todas las solicitudes y sus registros asociados fueron eliminados.', 'success')
     except Exception as e:
+        registrar_error(e, contexto='borrar_todas_solicitudes: eliminar registros en cascada')
         db.session.rollback()
         flash(f'Error al borrar solicitudes: {str(e)}', 'danger')
 
@@ -2863,11 +2891,14 @@ def submit_job():
             'message': f'Job {job_name} enviado (ID: {job_id})'
         })
 
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        registrar_error(e, contexto='ejecutar_sbatch: timeout de 30s')
         return jsonify({'error': 'sbatch timed out (30s)'}), 504
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        registrar_error(e, contexto='ejecutar_sbatch: binario sbatch no encontrado')
         return jsonify({'error': 'sbatch no encontrado. ¿Slurm instalado?'}), 500
     except Exception as e:
+        registrar_error(e, contexto='ejecutar_sbatch: error interno al enviar el job')
         return jsonify({'error': f'Error interno: {str(e)}'}), 500
 
 
@@ -2885,8 +2916,8 @@ def _pty_read_loop(sid, master_fd, pid):
                 if not out:
                     break
                 socketio.emit('terminal:output', {'data': out.decode('utf-8', errors='replace')}, to=sid)
-    except Exception:
-        pass
+    except Exception as e:
+        registrar_error(e, contexto='_pty_read_loop: lectura del terminal (fallo inesperado)')
     finally:
         _cleanup_terminal(sid)
 
@@ -2963,6 +2994,7 @@ def ws_terminal_start(data):
         emit('terminal:started', {'ok': True})
 
     except Exception as e:
+        registrar_error(e, contexto='terminal:start: iniciar terminal PTY')
         emit('terminal:output', {'data': f'Error al iniciar terminal: {str(e)}\n'})
 
 @socketio.on('terminal:input')
@@ -2992,6 +3024,86 @@ def ws_terminal_resize(data):
 @socketio.on('disconnect')
 def ws_disconnect():
     _cleanup_terminal(request.sid)
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  DETECCIÓN GLOBAL DE ERRORES
+#  Captura cualquier excepción no controlada y la registra con la
+#  ubicación exacta (archivo:línea) dentro de la carpeta del proyecto.
+# ─────────────────────────────────────────────────────────────────────
+from werkzeug.exceptions import HTTPException
+
+
+@app.errorhandler(Exception)
+def _manejar_error_global(e):
+    if isinstance(e, HTTPException):
+        return e
+    registro = registrar_error(e, contexto='Peticion HTTP no manejada')
+    ubicacion = f"{registro['archivo']}:{registro['linea']}"
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Error interno del servidor',
+                        'ubicacion': ubicacion}), 500
+    return render_template('error.html', registro=registro), 500
+
+
+@app.errorhandler(404)
+def _manejar_error_404(e):
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Recurso no encontrado'}), 404
+    return render_template('error.html', registro=None, codigo=404,
+                           mensaje='La pagina que buscas no existe.'), 404
+
+
+# Excepciones fuera del ciclo de peticiones (hilos, arranque, scripts).
+def _hook_excepcion(tipo, valor, tb):
+    if valor is not None:
+        registrar_error(valor, contexto='Excepcion no capturada (fuera de peticion)')
+    sys.__excepthook__(tipo, valor, tb)
+
+
+sys.excepthook = _hook_excepcion
+
+if hasattr(threading, 'excepthook'):
+    def _hook_hilo(args):
+        if args.exc_value is not None:
+            nombre = args.thread.name if args.thread else 'desconocido'
+            registrar_error(args.exc_value,
+                            contexto=f'Hilo en segundo plano: {nombre}')
+    threading.excepthook = _hook_hilo
+
+
+# ── Panel web de errores (solo administradores) ──────────────────────
+@app.route('/admin/errores')
+def admin_errores():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    limite = request.args.get('limite', 200, type=int)
+    limite = max(1, min(limite, 1000))
+    registros = leer_errores(limit=limite)
+    resumen = resumen_por_ubicacion()
+    unread_count, unread_notifs = get_unread_notifications(session.get('user_id'))
+    return render_template(
+        'admin_errores.html',
+        registros=registros,
+        resumen=resumen,
+        limite=limite,
+        unread_count=unread_count,
+        unread_notifs=unread_notifs,
+    )
+
+
+@app.route('/admin/errores/limpiar', methods=['POST'])
+def admin_errores_limpiar():
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+    if limpiar_errores():
+        flash('Registro de errores vaciado.', 'success')
+    else:
+        flash('No se pudo vaciar el registro de errores.', 'danger')
+    return redirect(url_for('admin_errores'))
 
 
 def run_migrations():
@@ -3041,7 +3153,8 @@ def run_migrations():
             ))
 
             db.session.commit()
-        except Exception:
+        except Exception as e:
+            registrar_error(e, contexto='run_migrations: crear o actualizar tablas')
             db.session.rollback()
 
 

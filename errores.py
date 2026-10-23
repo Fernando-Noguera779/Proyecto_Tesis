@@ -30,6 +30,12 @@ MAX_BYTES = 2 * 1024 * 1024  # rotar el log si supera ~2 MB
 # Archivos del propio sistema de errores: no cuentan como "origen".
 _ARCHIVOS_INTERNOS = {os.path.abspath(__file__)}
 
+# Carpetas que no son codigo del proyecto aunque esten dentro de la raiz.
+_CARPETAS_EXCLUIDAS = {
+    '.git', '.hg', '.svn', 'venv', '.venv', 'env', 'site-packages',
+    '__pycache__', 'node_modules', '.pytest_cache',
+}
+
 
 # ─────────────────────────────────────────────────────────────────────
 #  Localizacion del error dentro de la carpeta
@@ -45,9 +51,13 @@ def _dentro_del_proyecto(ruta):
     if abs_ruta in _ARCHIVOS_INTERNOS:
         return False
     try:
-        return os.path.commonpath([abs_ruta, BASE_DIR]) == BASE_DIR
+        if os.path.commonpath([abs_ruta, BASE_DIR]) != BASE_DIR:
+            return False
     except ValueError:
         return False
+    relativa = os.path.relpath(abs_ruta, BASE_DIR)
+    partes = relativa.replace('\\', '/').split('/')
+    return not any(p in _CARPETAS_EXCLUIDAS for p in partes)
 
 
 def _ubicacion_origen(tb):

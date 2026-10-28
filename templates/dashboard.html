@@ -101,6 +101,8 @@
         .btn-terminal:hover { background: rgba(74,222,128,0.15); }
         .btn-project { background: rgba(99,102,241,0.15); color: #818cf8; }
         .btn-project:hover { background: rgba(99,102,241,0.35); color: #a5b4fc; }
+        .btn-key { background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
+        .btn-key:hover { background: rgba(245,158,11,0.3); color: #fcd34d; }
 
         .avatar-ring {
             border: 2px solid rgba(99,102,241,0.4);
@@ -133,11 +135,6 @@
         .request-card:nth-child(3) { animation-delay: 0.15s; }
         .request-card:nth-child(4) { animation-delay: 0.20s; }
         .request-card:nth-child(5) { animation-delay: 0.25s; }
-
-        .nav-preview-link.active {
-            color: #818cf8 !important;
-            border-bottom: 2px solid #818cf8 !important;
-        }
     </style>
 </head>
 
@@ -386,6 +383,12 @@
                         <a href="/terminal" class="btn-action btn-terminal" title="Terminal SSH">
                             <i class="fas fa-terminal"></i>
                         </a>
+                        {% endif %}
+
+                        {% if s.estado == 'ACEPTADA' and s.acceso_nodos %}
+                        <button class="btn-action btn-key" onclick="generarLlaves({{ s.id_solicitud }})" title="Generar Llaves SSH">
+                            <i class="fas fa-key"></i>
+                        </button>
                         {% endif %}
 
                         {% if s.estado == 'ACEPTADA' %}
@@ -884,43 +887,57 @@
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        document.querySelectorAll('.progress-bar-dynamic').forEach(bar => {
-            const width = bar.getAttribute('data-width');
-            if (width) bar.style.width = width + '%';
-        });
+    <!-- ── Modal de Llaves SSH Generadas ────────────────────────── -->
+    <div class="modal fade" id="modalLlavesSSH" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content glass-card border-0 premium">
+                <div class="modal-premium-header d-flex justify-content-between align-items-center">
+                    <div>
+                        <p class="modal-section-label mb-0" style="color:#f59e0b">Acceso Seguro</p>
+                        <h5 class="fw-bold mb-0"><i class="fas fa-key me-2" style="color:#f59e0b"></i>Llaves SSH Generadas</h5>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div class="alert alert-warning d-flex align-items-center gap-2 mb-4">
+                        <i class="fas fa-exclamation-triangle fa-lg"></i>
+                        <div class="small">
+                            <strong>¡Atención!</strong> Esta llave privada no se volverá a mostrar. Cópiala o descárgala ahora.
+                        </div>
+                    </div>
 
-        function filtrarSolicitudes() {
-            const term = document.getElementById('buscadorSolicitudes').value.toLowerCase().trim();
-            const cards = document.querySelectorAll('.request-card');
-            let visible = 0;
-            cards.forEach(card => {
-                const texto = card.textContent.toLowerCase();
-                if (!term || texto.includes(term)) {
-                    card.style.display = '';
-                    visible++;
-                } else {
-                    card.style.display = 'none';
-                }
-            });
-            const empty = document.getElementById('emptySearch');
-            if (empty) empty.remove();
-            const container = document.getElementById('contenedorSolicitudes');
-            if (visible === 0 && term && container) {
-                const msg = document.createElement('div');
-                msg.id = 'emptySearch';
-                msg.className = 'glass-card empty-state';
-                msg.innerHTML = '<i class="fas fa-search text-muted d-block"></i><h5 class="text-muted mb-2">Sin resultados</h5><p class="text-muted small mb-0">Ninguna solicitud coincide con "<strong>' + document.getElementById('buscadorSolicitudes').value + '</strong>"</p>';
-                container.appendChild(msg);
-            }
-        }
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <p class="x-small text-muted mb-1">Usuario Unix</p>
+                            <p class="fw-bold mb-0" id="modalSshUser">—</p>
+                        </div>
+                        <div class="col-md-6">
+                            <p class="x-small text-muted mb-1">Servidor (Host)</p>
+                            <p class="fw-bold mb-0" id="modalSshHost">—</p>
+                        </div>
+                    </div>
 
-        function limpiarBusqueda() {
-            document.getElementById('buscadorSolicitudes').value = '';
-            filtrarSolicitudes();
-        }
-    </script>
+                    <p class="x-small text-muted mb-1">Llave Privada (RSA)</p>
+                    <textarea id="modalSshKey" class="form-control form-control-premium" rows="10" readonly style="font-family: monospace; font-size: 11px; background: rgba(0,0,0,0.3); color: #10b981;"></textarea>
+
+                    <div class="mt-3 p-3 rounded-3" style="background:rgba(0,0,0,0.15); border:1px solid rgba(255,255,255,0.05);">
+                        <p class="x-small fw-bold mb-2" style="color:#818cf8">Instrucciones de uso:</p>
+                        <ol class="x-small text-muted mb-0 ps-3">
+                            <li>Descarga el archivo.</li>
+                            <li>Abre una terminal y ejecuta: <code id="modalCmdChmod">chmod 600 archivo_llave</code></li>
+                            <li>Conéctate con: <code id="modalCmdSsh">ssh -i archivo_llave ...</code></li>
+                        </ol>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4 pt-0 justify-content-between">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cerrar</button>
+                    <button type="button" class="btn btn-warning" onclick="descargarLlaveSSH()">
+                        <i class="fas fa-download me-1"></i>Descargar Llave Privada
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- ── Modal borrar todas las solicitudes ── -->
     <div class="modal fade" id="modalBorrarTodas" tabindex="-1" aria-hidden="true">
@@ -995,6 +1012,108 @@
     })();
     </script>
     {% endif %}
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // Funciones de búsqueda
+        document.querySelectorAll('.progress-bar-dynamic').forEach(bar => {
+            const width = bar.getAttribute('data-width');
+            if (width) bar.style.width = width + '%';
+        });
+
+        function filtrarSolicitudes() {
+            const term = document.getElementById('buscadorSolicitudes').value.toLowerCase().trim();
+            const cards = document.querySelectorAll('.request-card');
+            let visible = 0;
+            cards.forEach(card => {
+                const texto = card.textContent.toLowerCase();
+                if (!term || texto.includes(term)) {
+                    card.style.display = '';
+                    visible++;
+                } else {
+                    card.style.display = 'none';
+                }
+            });
+            const empty = document.getElementById('emptySearch');
+            if (empty) empty.remove();
+            const container = document.getElementById('contenedorSolicitudes');
+            if (visible === 0 && term && container) {
+                const msg = document.createElement('div');
+                msg.id = 'emptySearch';
+                msg.className = 'glass-card empty-state';
+                msg.innerHTML = '<i class="fas fa-search text-muted d-block"></i><h5 class="text-muted mb-2">Sin resultados</h5><p class="text-muted small mb-0">Ninguna solicitud coincide con "<strong>' + document.getElementById('buscadorSolicitudes').value + '</strong>"</p>';
+                container.appendChild(msg);
+            }
+        }
+
+        function limpiarBusqueda() {
+            document.getElementById('buscadorSolicitudes').value = '';
+            filtrarSolicitudes();
+        }
+
+        // ── Lógica para Generar Llaves SSH ─────────────────────────────
+        let llavePrivadaGlobal = '';
+        let usuarioGlobal = '';
+        let hostGlobal = '';
+        let puertoGlobal = '';
+
+        async function generarLlaves(idSolicitud) {
+            if (!confirm('¿Generar llaves SSH para este usuario? Se creará una cuenta Unix en el clúster.')) {
+                return;
+            }
+
+            // Mostrar estado de carga (opcional, usamos alert por simplicidad)
+            const btn = event.target.closest('button');
+            const originalHtml = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+            btn.disabled = true;
+
+            try {
+                const res = await fetch(`/admin/generar-llaves/${idSolicitud}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await res.json();
+
+                if (data.success) {
+                    llavePrivadaGlobal = data.llave_privada;
+                    usuarioGlobal = data.usuario;
+                    hostGlobal = data.host_usado;
+                    puertoGlobal = data.puerto_usado;
+
+                    document.getElementById('modalSshUser').textContent = data.usuario;
+                    document.getElementById('modalSshHost').textContent = `${data.host_usado} (Puerto: ${data.puerto_usado})`;
+                    document.getElementById('modalSshKey').value = data.llave_privada;
+                    
+                    document.getElementById('modalCmdChmod').textContent = `chmod 600 id_rsa_${data.usuario}`;
+                    document.getElementById('modalCmdSsh').textContent = `ssh -i id_rsa_${data.usuario} ${data.usuario}@${data.host_usado} -p ${data.puerto_usado}`;
+
+                    const modal = new bootstrap.Modal(document.getElementById('modalLlavesSSH'));
+                    modal.show();
+                } else {
+                    alert('Error: ' + (data.error || 'Desconocido'));
+                }
+            } catch (err) {
+                alert('Error de conexión: ' + err.message);
+            } finally {
+                btn.innerHTML = originalHtml;
+                btn.disabled = false;
+            }
+        }
+
+        function descargarLlaveSSH() {
+            if (!llavePrivadaGlobal) return;
+            const blob = new Blob([llavePrivadaGlobal], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `id_rsa_${usuarioGlobal}`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+    </script>
 
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
     <script src="{{ url_for('static', filename='js/session.js') }}"></script>

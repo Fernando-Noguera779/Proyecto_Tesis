@@ -1,0 +1,56 @@
+{% macro enlace(ruta, icono, texto) -%}
+    {%- set activo = request.path == ruta or request.path.startswith(ruta + '/') -%}
+    <a href="{{ ruta }}" class="navbar-link{% if activo %} active{% endif %}">
+        <i class="fas {{ icono }}"></i><span>{{ texto }}</span>
+    </a>
+{%- endmacro %}
+<nav class="navbar-institutional" id="sidebar">
+    <div class="navbar-brand-group">
+        <button class="navbar-toggle-btn" id="sidebarToggle" aria-label="Menú">☰</button>
+        <img src="{{ url_for('static', filename='img/' + config.logo) }}" alt="Logo" class="sidebar-logo">
+        <span class="logo-text">{{ config.nombre_producto }}</span>
+    </div>
+
+    {% if sidebar_user %}
+    <div class="sidebar-user-section">
+        <a href="/perfil">
+            {% if sidebar_user.foto_perfil and sidebar_user.foto_perfil != 'default_avatar.png' %}
+            <img src="{{ url_for('static', filename='uploads/' + sidebar_user.foto_perfil) }}" class="user-avatar" alt="avatar">
+            {% else %}
+            <img src="https://ui-avatars.com/api/?name={{ sidebar_user.nombre_apellido }}&background=4f46e5&color=fff&size=36&rounded=true&bold=true" class="user-avatar" alt="avatar">
+            {% endif %}
+        </a>
+        <div class="user-info-text">
+            <p class="user-name">{{ sidebar_user.nombre_apellido.split()[:2]|join(' ') }}</p>
+            <span class="badge user-badge" style="background:rgba(99,102,241,0.2);color:#818cf8;padding:2px 8px;align-self:flex-start">
+                {% if sidebar_is_admin %}ADMIN{% else %}USUARIO{% endif %}
+            </span>
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="navbar-nav-group">
+        {{ enlace('/dashboard', 'fa-chart-line', 'Resumen') }}
+        {{ enlace('/noticias', 'fa-newspaper', 'Noticias') }}
+        {{ enlace('/proyectos', 'fa-project-diagram', 'Proyectos') }}
+        {{ enlace('/recursos', 'fa-server', 'Recursos') }}
+        {{ enlace('/solicitud', 'fa-file-alt', 'Solicitud') }}
+        {{ enlace('/perfil', 'fa-user', 'Perfil') }}
+        {% if sidebar_terminal %}
+        {{ enlace('/terminal', 'fa-terminal', 'Terminal SSH') }}
+        {% endif %}
+        {% if sidebar_is_admin %}
+        {{ enlace('/usuarios', 'fa-users', 'Usuarios') }}
+        {{ enlace('/cargar-csv', 'fa-file-csv', 'Gestionar Solicitudes') }}
+        {{ enlace('/analisis_predictivo', 'fa-brain', 'Análisis Predictivo') }}
+        {{ enlace('/admin/errores', 'fa-bug', 'Errores') }}
+        {{ enlace('/configuracion', 'fa-cog', 'Configuración') }}
+        {% endif %}
+    </div>
+
+    <div class="mt-auto" style="position:relative">
+        <button class="sidebar-pin-btn" id="sidebarPinBtn" title="Anclar sidebar">
+            <i class="fas fa-thumbtack"></i>
+        </button>
+    </div>
+</nav>

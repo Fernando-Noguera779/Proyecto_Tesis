@@ -508,6 +508,25 @@ def inject_configuracion():
         registrar_error(e, contexto='inject_configuracion: cargar configuracion del sistema')
         return {'config': {'nombre_producto': 'FNClust System', 'logo': 'logo-FNC.png'}}
 
+@app.context_processor
+def inject_sidebar_context():
+    """Datos del sidebar: así el menú se ve igual en todas las páginas."""
+    datos = {'sidebar_user': None, 'sidebar_is_admin': False, 'sidebar_terminal': False}
+    user_id = session.get('user_id')
+    if not user_id:
+        return datos
+    try:
+        usuario = db.session.get(Usuario, user_id)
+        if not usuario:
+            return datos
+        es_admin = bool(usuario.es_administrador)
+        datos['sidebar_user'] = usuario
+        datos['sidebar_is_admin'] = es_admin
+        datos['sidebar_terminal'] = es_admin or usuario_tiene_acceso_terminal(user_id)
+    except Exception as e:
+        registrar_error(e, contexto='inject_sidebar_context: datos del menu lateral')
+    return datos
+
 @app.before_request
 def verificar_sesion_expirada():
     rutas_excluidas = ('login', 'index', 'registro', 'recuperar_password', 'reset_password',

@@ -924,8 +924,9 @@ _SEGUNDOS_NOMBRES = {
 def _slurm_sacctmgr(args_lista):
     """Ejecuta ``sudo docker exec <container> sacctmgr -i ...``.
 
-    Devuelve ``(ok, stdout, stderr)``. Nunca lanza excepciones: los errores
-    de ejecución se registran y se devuelven como fallo.
+    Usa rutas absolutas y sudo -n para no colgarse pidiendo contraseña
+    cuando Flask corre bajo systemd. Devuelve ``(ok, stdout, stderr)``.
+    Nunca lanza excepciones: los errores se registran y se devuelven como fallo.
     """
     try:
         cfg = get_configuracion()
@@ -934,7 +935,19 @@ def _slurm_sacctmgr(args_lista):
         registrar_error(e, contexto='_slurm_sacctmgr: leer contenedor de Slurm')
         container = 'slurmctld'
 
-    comando = ['sudo', 'docker', 'exec', container, 'sacctmgr', '-i']
+    # Detectar docker en el host
+    docker_bin = None
+    for path in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker'):
+        if os.path.exists(path):
+            docker_bin = path
+            break
+    if not docker_bin:
+        return False, '', 'docker no encontrado en el host'
+
+    # sacctmgr dentro del contenedor: probar rutas típicas
+    sacctmgr_bin = '/usr/bin/sacctmgr'
+    comando = ['/usr/bin/sudo', '-n', docker_bin, 'exec', container,
+               sacctmgr_bin, '-i']
     comando.extend(str(a) for a in args_lista)
 
     try:
@@ -946,31 +959,53 @@ def _slurm_sacctmgr(args_lista):
         )
         stdout = (resultado.stdout or '').strip()
         stderr = (resultado.stderr or '').strip()
-        return resultado.returncode == 0, stdout, stderr
-    except FileNotFoundError as e:
-        registrar_error(e, contexto='_slurm_sacctmgr: sudo/docker no encontrado')
-        return False, '', 'sudo o docker no encontrado en el host'
+
+        if resultado.returncode == 0:
+            return True, stdout, stderr
+
+        stderr_lower = stderr.lower()
+        if 'a password is required' in stderr_lower:
+            return False, stdout, (
+                'sudo requiere contraseña. Agregá NOPASSWD para /usr/bin/docker '
+                'en /etc/sudoers.d/fnoguera-nidtec'
+            )
+        if 'no such container' in stderr_lower:
+            return False, stdout, f'contenedor "{container}" no existe'
+        if 'executable file not found' in stderr_lower or 'command not found' in stderr_lower:
+            return False, stdout, (
+                f'sacctmgr no encontrado dentro de "{container}". '
+                f'Verificá con: sudo -n /usr/bin/docker exec {container} which sacctmgr'
+            )
+        return False, stdout, stderr or f'sacctmgr falló (código {resultado.returncode})'
     except subprocess.TimeoutExpired as e:
         registrar_error(e, contexto='_slurm_sacctmgr: timeout de 30s')
         return False, '', 'sacctmgr excedió el timeout de 30s'
+    except FileNotFoundError as e:
+        registrar_error(e, contexto='_slurm_sacctmgr: binario no encontrado')
+        return False, '', str(e)
     except Exception as e:
         registrar_error(e, contexto='_slurm_sacctmgr: ejecutar sacctmgr')
         return False, '', str(e)
 
-
 def _slurm_crear_usuario_unix(unix_user):
     """Crea el usuario Unix en el host con ``useradd``.
 
+    Usa rutas absolutas porque systemd no incluye /usr/sbin en el PATH.
     Devuelve ``(ok, stdout, stderr)``. Si el usuario ya existía se considera
     un éxito con el mensaje ``'ya existía'``.
     """
+    # Buscar useradd en las rutas típicas (Debian/Ubuntu primero, luego RHEL)
+    useradd_bin = None
+    for path in ('/usr/sbin/useradd', '/sbin/useradd', '/usr/bin/useradd'):
+        if os.path.exists(path):
+            useradd_bin = path
+            break
+    if not useradd_bin:
+        return False, '', 'useradd no encontrado en /usr/sbin, /sbin ni /usr/bin'
+
+    cmd = ['/usr/bin/sudo', '-n', useradd_bin, '-m', '-s', '/bin/bash', unix_user]
     try:
-        resultado = subprocess.run(
-            ['sudo', 'useradd', '-m', '-s', '/bin/bash', unix_user],
-            capture_output=True,
-            text=True,
-            timeout=15
-        )
+        resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         stdout = (resultado.stdout or '').strip()
         stderr = (resultado.stderr or '').strip()
 
@@ -978,10 +1013,15 @@ def _slurm_crear_usuario_unix(unix_user):
             return True, stdout, stderr
         if 'already exists' in stderr.lower() or 'ya existe' in stderr.lower():
             return True, '', 'ya existía'
+        if 'a password is required' in stderr.lower() or 'a terminal is required' in stderr.lower():
+            return False, stdout, (
+                'sudo requiere contraseña. Agregá NOPASSWD en '
+                '/etc/sudoers.d/fnoguera-nidtec para /usr/sbin/useradd'
+            )
         return False, stdout, stderr or f'useradd falló (código {resultado.returncode})'
     except FileNotFoundError as e:
         registrar_error(e, contexto='_slurm_crear_usuario_unix: useradd no encontrado')
-        return False, '', 'useradd no encontrado en el host'
+        return False, '', f'{useradd_bin} no encontrado'
     except subprocess.TimeoutExpired as e:
         registrar_error(e, contexto='_slurm_crear_usuario_unix: timeout de 15s')
         return False, '', 'useradd excedió el timeout de 15s'
@@ -989,16 +1029,19 @@ def _slurm_crear_usuario_unix(unix_user):
         registrar_error(e, contexto='_slurm_crear_usuario_unix: crear usuario Unix')
         return False, '', str(e)
 
-
 def _slurm_eliminar_usuario_unix(unix_user):
     """Elimina el usuario Unix del host (rollback). No falla si no existe."""
+    userdel_bin = None
+    for path in ('/usr/sbin/userdel', '/sbin/userdel', '/usr/bin/userdel'):
+        if os.path.exists(path):
+            userdel_bin = path
+            break
+    if not userdel_bin:
+        return False, 'userdel no encontrado en /usr/sbin, /sbin ni /usr/bin'
+
+    cmd = ['/usr/bin/sudo', '-n', userdel_bin, '-r', unix_user]
     try:
-        resultado = subprocess.run(
-            ['sudo', 'userdel', '-r', unix_user],
-            capture_output=True,
-            text=True,
-            timeout=15
-        )
+        resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         stdout = (resultado.stdout or '').strip()
         stderr = (resultado.stderr or '').strip()
         if resultado.returncode == 0:
@@ -1010,14 +1053,13 @@ def _slurm_eliminar_usuario_unix(unix_user):
         return False, stderr or stdout or f'userdel falló (código {resultado.returncode})'
     except FileNotFoundError as e:
         registrar_error(e, contexto='_slurm_eliminar_usuario_unix: userdel no encontrado')
-        return False, 'userdel no encontrado en el host'
+        return False, f'{userdel_bin} no encontrado'
     except subprocess.TimeoutExpired as e:
         registrar_error(e, contexto='_slurm_eliminar_usuario_unix: timeout de 15s')
         return False, 'userdel excedió el timeout de 15s'
     except Exception as e:
         registrar_error(e, contexto='_slurm_eliminar_usuario_unix: eliminar usuario Unix')
         return False, str(e)
-
 
 def _slurm_crear_account(account, descripcion, qos, fairshare, cpu_limit, gpu_limit, maxwall):
     """Crea el Account, su QOS, la asociación y los límites en Slurm.

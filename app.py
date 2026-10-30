@@ -988,13 +988,8 @@ def _slurm_sacctmgr(args_lista):
         return False, '', str(e)
 
 def _slurm_crear_usuario_unix(unix_user):
-    """Crea el usuario Unix en el host con ``useradd``.
-
-    Usa rutas absolutas porque systemd no incluye /usr/sbin en el PATH.
-    Devuelve ``(ok, stdout, stderr)``. Si el usuario ya existía se considera
-    un éxito con el mensaje ``'ya existía'``.
-    """
-    # Buscar useradd en las rutas típicas (Debian/Ubuntu primero, luego RHEL)
+    """Crea el usuario Unix en el host y en el contenedor slurmctld."""
+    # ── 1. Crear en el HOST ─────────────────────────────────────
     useradd_bin = None
     for path in ('/usr/sbin/useradd', '/sbin/useradd', '/usr/bin/useradd'):
         if os.path.exists(path):
@@ -1009,26 +1004,47 @@ def _slurm_crear_usuario_unix(unix_user):
         stdout = (resultado.stdout or '').strip()
         stderr = (resultado.stderr or '').strip()
 
-        if resultado.returncode == 0:
-            return True, stdout, stderr
-        if 'already exists' in stderr.lower() or 'ya existe' in stderr.lower():
-            return True, '', 'ya existía'
-        if 'a password is required' in stderr.lower() or 'a terminal is required' in stderr.lower():
-            return False, stdout, (
-                'sudo requiere contraseña. Agregá NOPASSWD en '
-                '/etc/sudoers.d/fnoguera-nidtec para /usr/sbin/useradd'
-            )
-        return False, stdout, stderr or f'useradd falló (código {resultado.returncode})'
+        if resultado.returncode != 0:
+            if 'already exists' in stderr.lower() or 'ya existe' in stderr.lower():
+                stdout, stderr = '', 'ya existía (host)'
+            elif 'a password is required' in stderr.lower():
+                return False, stdout, (
+                    'sudo requiere contraseña. Agregá NOPASSWD para /usr/sbin/useradd'
+                )
+            else:
+                return False, stdout, stderr or f'useradd host falló (código {resultado.returncode})'
     except FileNotFoundError as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: useradd no encontrado')
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: useradd host no encontrado')
         return False, '', f'{useradd_bin} no encontrado'
     except subprocess.TimeoutExpired as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: timeout de 15s')
-        return False, '', 'useradd excedió el timeout de 15s'
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: timeout host')
+        return False, '', 'useradd host excedió el timeout'
     except Exception as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: crear usuario Unix')
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: host')
         return False, '', str(e)
 
+    # ── 2. Crear también en el CONTENEDOR slurmctld ─────────────
+    try:
+        cfg = get_configuracion()
+        container = (cfg.slurm_container if cfg else None) or 'slurmctld'
+    except Exception:
+        container = 'slurmctld'
+
+    container_cmd = ['/usr/bin/sudo', '-n', '/usr/bin/docker', 'exec', container,
+                     '/usr/sbin/useradd', '-m', '-s', '/bin/bash', unix_user]
+    try:
+        r = subprocess.run(container_cmd, capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            err = (r.stderr or '').strip()
+            if 'already exists' in err.lower() or 'ya existe' in err.lower():
+                pass  # OK, ya existía en el contenedor
+            else:
+                return False, '', f'useradd contenedor falló: {err or r.returncode}'
+    except Exception as e:
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: contenedor')
+        return False, '', f'useradd contenedor falló: {e}'
+
+    return True, stdout, stderr or ''
 def _slurm_eliminar_usuario_unix(unix_user):
     """Elimina el usuario Unix del host (rollback). No falla si no existe."""
     userdel_bin = None

@@ -52,6 +52,10 @@ try:
 except ImportError:
     _HAS_PTY = False
 
+# ── Detección de plataforma (Windows para desarrollo / Linux para producción) ──
+IS_WINDOWS = os.name == 'nt'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # ── Fix Flask 3.x compat: RequestContext.session has no setter ──
 from flask.ctx import RequestContext
 if not hasattr(RequestContext, '_session_setter'):
@@ -69,26 +73,41 @@ SESSION_ADMIN_MIN = 20
 SESSION_USER_MIN = 40
 WARNING_SECONDS = 60
 
-UPLOAD_FOLDER = 'static/uploads'
+UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
-# Configuración de base de datos (PostgreSQL)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC'
+# Configuración de base de datos
+# Linux/PostgreSQL: DATABASE_URL=postgresql://usuario:clave@localhost:5432/CLUSTER_NIDTEC
+# Windows/SQLite:    DATABASE_URL=sqlite:///C:/ruta/fnclust.db
+# En Windows, si no se define DATABASE_URL, se usa SQLite local para desarrollo.
+_DB_POR_DEFECTO = (
+    'sqlite:///' + os.path.join(BASE_DIR, 'fnclust_dev.db').replace('\\', '/')
+    if IS_WINDOWS
+    else 'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC'
+)
+app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', _DB_POR_DEFECTO)
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
-app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-    "connect_args": {
-        "options": "-c client_encoding=utf8"
+if app.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql'):
+    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+        "connect_args": {
+            "options": "-c client_encoding=utf8"
+        }
     }
-}
+else:
+    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {}
 
-# ── Configuración de correo SMTP (Gmail) ─────────────────────────────
-SMTP_SERVER = 'smtp.gmail.com'
-SMTP_PORT = 587
-SMTP_USERNAME = 'fernandogustavonogueratorres@gmail.com'
-SMTP_PASSWORD = 'gcvmswgcpzdizvdu'
-SMTP_FROM = 'FNClust System <fernandogustavonogueratorres@gmail.com>'
+# ── Configuración de correo SMTP (Gmail / cualquier SMTP) ─────────────
+SMTP_SERVER = os.environ.get('SMTP_SERVER', 'smtp.gmail.com')
+SMTP_PORT = int(os.environ.get('SMTP_PORT') or 587)
+SMTP_USERNAME = os.environ.get('SMTP_USERNAME', 'fernandogustavonogueratorres@gmail.com')
+SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD', 'gcvmswgcpzdizvdu')
+SMTP_FROM = os.environ.get(
+    'SMTP_FROM',
+    'FNClust System <fernandogustavonogueratorres@gmail.com>'
+)
 
 # ── API REST SLURM: firma HMAC ────────────────────────────────────────
 SLURM_HMAC_SECRET_ENV = os.environ.get('SLURM_HMAC_SECRET')
@@ -101,7 +120,12 @@ serializer = URLSafeTimedSerializer(app.secret_key, salt='password-reset')
 
 db = SQLAlchemy(app)
 bcrypt = Bcrypt(app)
-socketio = SocketIO(app, cors_allowed_origins="*")
+
+_socketio_kwargs = {'cors_allowed_origins': '*'}
+if IS_WINDOWS:
+    # eventlet/gevent dan problemas en Windows; usar el servidor de hilos.
+    _socketio_kwargs['async_mode'] = 'threading'
+socketio = SocketIO(app, **_socketio_kwargs)
 
 # ── Almacén de terminales activas (sid -> {master_fd, pid, thread}) ──
 _active_terminals = {}
@@ -2361,7 +2385,8 @@ def _cleanup_terminal(sid):
     if entry:
         mfd, pid = entry['master_fd'], entry['pid']
         try:
-            os.kill(pid, signal.SIGKILL)
+            # En Windows no existe SIGKILL; se usa SIGTERM como fallback.
+            os.kill(pid, getattr(signal, 'SIGKILL', signal.SIGTERM))
         except Exception:
             pass
         try:
@@ -2530,6 +2555,13 @@ def run_migrations():
         try:
             db.create_all()
 
+            # Las migraciones de abajo usan SQL de PostgreSQL (SERIAL, JSONB,
+            # ADD COLUMN IF NOT EXISTS). En SQLite/Windows db.create_all()
+            # ya crea el esquema completo, así que se omite el resto.
+            if not app.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql'):
+                db.session.commit()
+                return
+
             db.session.execute(db.text(
                 "ALTER TABLE noticias ADD COLUMN IF NOT EXISTS es_importante BOOLEAN DEFAULT false"
             ))
@@ -2610,6 +2642,12 @@ def admin_open_code():
 def submit_job():
     if 'user_id' not in session or not session.get('is_admin'):
         return jsonify({'error': 'No autorizado'}), 401
+
+    # Slurm solo existe en el servidor Linux; en Windows no hay sbatch/docker.
+    if IS_WINDOWS:
+        return jsonify({
+            'error': 'Slurm no está disponible en Windows. Ejecutá esta acción en el servidor Linux.'
+        }), 503
 
     data = request.get_json()
     if not data:
@@ -2726,4 +2764,6 @@ def submit_job():
 
 
 if __name__ == '__main__':
-    socketio.run(app, debug=True, port=5000, allow_unsafe_werkzeug=True)
+    host = os.environ.get('HOST', '127.0.0.1')
+    port = int(os.environ.get('PORT') or 5000)
+    socketio.run(app, debug=True, host=host, port=port, allow_unsafe_werkzeug=True)

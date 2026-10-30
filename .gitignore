@@ -2,3 +2,7 @@ venv/
 logs/
 __pycache__/
 *.pyc
+
+# Base SQLite local de desarrollo (Windows) y variables de entorno
+fnclust_dev.db
+.env

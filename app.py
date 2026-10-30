@@ -22,6 +22,7 @@ import tempfile
 import select
 import struct
 from werkzeug.utils import secure_filename
+from markupsafe import escape
 from flask_socketio import SocketIO, emit
 import smtplib
 import traceback
@@ -212,6 +213,11 @@ class Solicitud(db.Model):
     autorizado_por = db.Column(db.String(255))
     nombre_solicitante = db.Column(db.String(255))
     correo_solicitante = db.Column(db.String(255))
+    slurm_account = db.Column(db.String(100))
+    slurm_unix_user = db.Column(db.String(100))
+    slurm_qos = db.Column(db.String(100))
+    slurm_creado = db.Column(db.Boolean, default=False)
+    slurm_unix_user_creado = db.Column(db.Boolean, default=False)
 
     usuario = db.relationship('Usuario', backref='solicitudes')
 
@@ -325,6 +331,11 @@ class Configuracion(db.Model):
     arandu_host = db.Column(db.String(100), default='192.168.1.9')
     arandu_user = db.Column(db.String(100), default='fnoguera')
     arandu_password = db.Column(db.String(255), default='.fnoguera2026.')
+    slurm_container = db.Column(db.String(100), default='slurmctld')
+    slurm_default_fairshare = db.Column(db.Integer, default=50)
+    slurm_default_maxwall = db.Column(db.String(20), default='07-00:00:00')
+    slurm_default_cpu = db.Column(db.Integer, default=64)
+    slurm_default_gpu = db.Column(db.Integer, default=2)
     actualizada = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now)
 
     def __init__(self, nombre_producto='FNClust System', logo='logo-FNC.png'):
@@ -898,6 +909,252 @@ def nueva_solicitud():
                          facultades=facultades, carreras=carreras)
 
 
+_SEGUNDOS_NOMBRES = {
+    'maria', 'jose', 'luis', 'juan', 'carlos', 'miguel', 'jorge', 'pedro',
+    'antonio', 'manuel', 'francisco', 'javier', 'andres', 'diego', 'daniel',
+    'david', 'rafael', 'fernando', 'gustavo', 'sergio', 'ricardo', 'roberto',
+    'eduardo', 'alejandro', 'pablo', 'oscar', 'victor', 'alberto', 'enrique',
+    'guillermo', 'martin', 'cesar', 'hugo', 'raul', 'gabriel', 'samuel',
+    'tomas', 'lucas', 'matias', 'nicolas', 'federico', 'ignacio', 'joaquin',
+    'agustin', 'sebastian', 'cristian', 'adrian', 'ivan', 'ruben', 'mario',
+    'julio', 'angel', 'jesus', 'ramon', 'rodrigo', 'luz',
+}
+
+
+def _slurm_sacctmgr(args_lista):
+    """Ejecuta ``sudo docker exec <container> sacctmgr -i ...``.
+
+    Devuelve ``(ok, stdout, stderr)``. Nunca lanza excepciones: los errores
+    de ejecución se registran y se devuelven como fallo.
+    """
+    try:
+        cfg = get_configuracion()
+        container = (cfg.slurm_container if cfg else None) or 'slurmctld'
+    except Exception as e:
+        registrar_error(e, contexto='_slurm_sacctmgr: leer contenedor de Slurm')
+        container = 'slurmctld'
+
+    comando = ['sudo', 'docker', 'exec', container, 'sacctmgr', '-i']
+    comando.extend(str(a) for a in args_lista)
+
+    try:
+        resultado = subprocess.run(
+            comando,
+            capture_output=True,
+            text=True,
+            timeout=30
+        )
+        stdout = (resultado.stdout or '').strip()
+        stderr = (resultado.stderr or '').strip()
+        return resultado.returncode == 0, stdout, stderr
+    except FileNotFoundError as e:
+        registrar_error(e, contexto='_slurm_sacctmgr: sudo/docker no encontrado')
+        return False, '', 'sudo o docker no encontrado en el host'
+    except subprocess.TimeoutExpired as e:
+        registrar_error(e, contexto='_slurm_sacctmgr: timeout de 30s')
+        return False, '', 'sacctmgr excedió el timeout de 30s'
+    except Exception as e:
+        registrar_error(e, contexto='_slurm_sacctmgr: ejecutar sacctmgr')
+        return False, '', str(e)
+
+
+def _slurm_crear_usuario_unix(unix_user):
+    """Crea el usuario Unix en el host con ``useradd``.
+
+    Devuelve ``(ok, stdout, stderr)``. Si el usuario ya existía se considera
+    un éxito con el mensaje ``'ya existía'``.
+    """
+    try:
+        resultado = subprocess.run(
+            ['sudo', 'useradd', '-m', '-s', '/bin/bash', unix_user],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+        stdout = (resultado.stdout or '').strip()
+        stderr = (resultado.stderr or '').strip()
+
+        if resultado.returncode == 0:
+            return True, stdout, stderr
+        if 'already exists' in stderr.lower() or 'ya existe' in stderr.lower():
+            return True, '', 'ya existía'
+        return False, stdout, stderr or f'useradd falló (código {resultado.returncode})'
+    except FileNotFoundError as e:
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: useradd no encontrado')
+        return False, '', 'useradd no encontrado en el host'
+    except subprocess.TimeoutExpired as e:
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: timeout de 15s')
+        return False, '', 'useradd excedió el timeout de 15s'
+    except Exception as e:
+        registrar_error(e, contexto='_slurm_crear_usuario_unix: crear usuario Unix')
+        return False, '', str(e)
+
+
+def _slurm_eliminar_usuario_unix(unix_user):
+    """Elimina el usuario Unix del host (rollback). No falla si no existe."""
+    try:
+        resultado = subprocess.run(
+            ['sudo', 'userdel', '-r', unix_user],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+        stdout = (resultado.stdout or '').strip()
+        stderr = (resultado.stderr or '').strip()
+        if resultado.returncode == 0:
+            return True, ''
+        texto = f'{stdout}\n{stderr}'.lower()
+        if ('does not exist' in texto or 'no such user' in texto
+                or 'not found' in texto or 'no existe' in texto):
+            return True, 'no existía'
+        return False, stderr or stdout or f'userdel falló (código {resultado.returncode})'
+    except FileNotFoundError as e:
+        registrar_error(e, contexto='_slurm_eliminar_usuario_unix: userdel no encontrado')
+        return False, 'userdel no encontrado en el host'
+    except subprocess.TimeoutExpired as e:
+        registrar_error(e, contexto='_slurm_eliminar_usuario_unix: timeout de 15s')
+        return False, 'userdel excedió el timeout de 15s'
+    except Exception as e:
+        registrar_error(e, contexto='_slurm_eliminar_usuario_unix: eliminar usuario Unix')
+        return False, str(e)
+
+
+def _slurm_crear_account(account, descripcion, qos, fairshare, cpu_limit, gpu_limit, maxwall):
+    """Crea el Account, su QOS, la asociación y los límites en Slurm.
+
+    Devuelve ``(ok, errores)``. Los recursos que ya existían se consideran
+    correctos (idempotencia).
+    """
+    errores = []
+
+    def _ya_existe(texto):
+        t = (texto or '').lower()
+        return ('already exists' in t or 'ya existe' in t
+                or 'nothing new added' in t)
+
+    pasos = [
+        (['add', 'account', account, f'Description={descripcion}'],
+         'crear account'),
+        (['add', 'qos', qos], 'crear qos'),
+        (['modify', 'account', account, 'set', f'qos={qos}'],
+         'asociar qos al account'),
+        (['modify', 'account', account, 'set', f'Fairshare={fairshare}'],
+         'configurar Fairshare'),
+        (['modify', 'qos', qos, 'set', f'GrpTRES=cpu={cpu_limit},gres/gpu={gpu_limit}'],
+         'configurar GrpTRES'),
+        (['modify', 'qos', qos, 'set', f'MaxWall={maxwall}'],
+         'configurar MaxWall'),
+    ]
+
+    for args, etiqueta in pasos:
+        ok, stdout, stderr = _slurm_sacctmgr(args)
+        if ok or _ya_existe(f'{stdout}\n{stderr}'):
+            continue
+        detalle = (stderr or stdout or '').strip() or 'sacctmgr devolvió un error'
+        errores.append(f'{etiqueta}: {detalle}')
+
+    return (not errores), errores
+
+
+def _slurm_asociar_usuario(unix_user, account):
+    """Asocia el usuario Unix al Account de Slurm. Devuelve ``(ok, error)``."""
+    ok, stdout, stderr = _slurm_sacctmgr(
+        ['add', 'user', unix_user, f'Account={account}']
+    )
+    if ok:
+        return True, ''
+
+    texto = f'{stdout}\n{stderr}'.lower()
+    if ('already exists' in texto or 'ya existe' in texto
+            or 'nothing new added' in texto):
+        return True, ''
+
+    detalle = (stderr or stdout or '').strip() or 'sacctmgr devolvió un error'
+    return False, detalle
+
+
+def _slurm_rollback(account, qos, unix_user, eliminar_usuario=True):
+    """Deshace (best-effort) los recursos creados en Slurm y en el host.
+
+    Devuelve una lista con los errores que impidieron completar la limpieza.
+    ``eliminar_usuario=False`` evita borrar un usuario Unix que ya existía
+    antes de la aprobación.
+    """
+    account = (account or '').strip()
+    qos = (qos or '').strip()
+    unix_user = (unix_user or '').strip()
+    errores = []
+
+    def _registrar_fallo(paso, stdout, stderr):
+        detalle = (stderr or stdout or '').strip()
+        if not detalle:
+            return
+        bajo = detalle.lower()
+        if any(x in bajo for x in ('does not exist', 'not found', 'no such', 'unknown', 'no existe')):
+            return
+        registrar_error(
+            RuntimeError(f'{paso}: {detalle}'),
+            contexto='_slurm_rollback: limpiar recursos de Slurm'
+        )
+        errores.append(f'{paso}: {detalle}')
+
+    if unix_user and account:
+        ok, stdout, stderr = _slurm_sacctmgr(
+            ['remove', 'user', unix_user, f'Account={account}']
+        )
+        if not ok:
+            _registrar_fallo('remove user', stdout, stderr)
+
+    if account:
+        ok, stdout, stderr = _slurm_sacctmgr(['remove', 'account', account])
+        if not ok:
+            _registrar_fallo('remove account', stdout, stderr)
+
+    if qos:
+        ok, stdout, stderr = _slurm_sacctmgr(['remove', 'qos', qos])
+        if not ok:
+            _registrar_fallo('remove qos', stdout, stderr)
+
+    if unix_user and eliminar_usuario:
+        ok, mensaje = _slurm_eliminar_usuario_unix(unix_user)
+        if not ok:
+            registrar_error(
+                RuntimeError(f'userdel {unix_user}: {mensaje}'),
+                contexto='_slurm_rollback: eliminar usuario Unix'
+            )
+            errores.append(f'userdel {unix_user}: {mensaje}')
+
+    return errores
+
+
+def unix_user_desde_nombre(nombre_apellido):
+    """Genera el usuario Unix: inicial del primer nombre + primer apellido.
+
+    Ejemplos: 'Fernando Gustavo Noguera Torres' -> 'fnoguera',
+    'Rodrigo Bracho' -> 'rbracho', 'Ana María López' -> 'alopez',
+    'Juan Vera' -> 'jvera'.
+    """
+    partes = [p for p in re.split(r'\s+', (nombre_apellido or '').strip()) if p]
+    if not partes:
+        return ''
+
+    primer_nombre = partes[0]
+    if len(partes) == 1:
+        apellido = ''
+    elif len(partes) == 2:
+        apellido = partes[1]
+    elif len(partes) == 3:
+        # [nombre, segundo nombre, apellido] vs [nombre, ap1, ap2].
+        # El ejemplo 'Ana María López' exige usar el último token.
+        segundo = _slug(partes[1])
+        apellido = partes[2] if segundo in _SEGUNDOS_NOMBRES else partes[1]
+    else:
+        apellido = partes[-2]
+
+    usuario = (_slug(primer_nombre)[:1] + _slug(apellido)).strip('_')
+    return usuario
+
+
 @app.route('/solicitud/<int:id>/aceptar', methods=['POST'])
 def aceptar_solicitud(id):
     if 'user_id' not in session or not session.get('is_admin'):
@@ -906,14 +1163,101 @@ def aceptar_solicitud(id):
 
     solicitud = Solicitud.query.get_or_404(id)
 
+    if solicitud.estado == 'ACEPTADA':
+        flash(f'La solicitud #{id} ya está ACEPTADA.', 'warning')
+        return redirect(url_for('dashboard'))
+
+    nombre_investigador = solicitud.nombre_solicitante or (
+        solicitud.usuario.nombre_apellido if solicitud.usuario else ''
+    )
+    unix_user = unix_user_desde_nombre(nombre_investigador)
+    if not unix_user:
+        flash('No se pudo determinar el usuario Unix del solicitante.', 'danger')
+        return redirect(url_for('dashboard'))
+
+    slug_proyecto = _slug(solicitud.nombre_proyecto, max_len=20) or 'proyecto'
+    account = f'prj{solicitud.id_solicitud}_{slug_proyecto}'[:30].strip('_')
+    qos = account
+
+    cfg = get_configuracion()
+    fairshare = cfg.slurm_default_fairshare or 50
+    maxwall_default = cfg.slurm_default_maxwall or '07-00:00:00'
+    cpu_default = cfg.slurm_default_cpu if cfg.slurm_default_cpu is not None else 64
+    gpu_default = cfg.slurm_default_gpu if cfg.slurm_default_gpu is not None else 2
+
+    def _entero(valor, defecto):
+        try:
+            numero = int(str(valor).strip())
+            return numero if numero >= 0 else defecto
+        except (TypeError, ValueError):
+            return defecto
+
+    cpu_limit = _entero(request.form.get('cpu_limit'), cpu_default)
+    gpu_limit = _entero(request.form.get('gpu_limit'), gpu_default)
+    maxwall = (request.form.get('maxwall') or '').strip() or maxwall_default
+    if not re.fullmatch(r'\d+(?:-\d{1,2}(?::\d{1,2}){0,2})?|\d+(?::\d{1,2}){1,2}', maxwall):
+        flash(f'Formato de MaxWall inválido: {maxwall}. Ejemplo válido: 07-00:00:00.', 'danger')
+        return redirect(url_for('dashboard'))
+
+    # 1) Crear el usuario Unix en el HOST
+    ok, stdout, stderr = _slurm_crear_usuario_unix(unix_user)
+    if not ok:
+        detalle = (stderr or stdout or '').strip() or 'error desconocido'
+        flash(f'No se pudo crear el usuario Unix {unix_user}: {detalle}', 'danger')
+        return redirect(url_for('dashboard'))
+    usuario_creado_ahora = not any(
+        marca in f'{stdout}\n{stderr}'.lower()
+        for marca in ('ya existía', 'already exists')
+    )
+
+    # 2) Crear Account, QOS, asociación de QOS y límites en Slurm
+    ok, errores = _slurm_crear_account(
+        account,
+        solicitud.nombre_proyecto or account,
+        qos,
+        fairshare,
+        cpu_limit,
+        gpu_limit,
+        maxwall
+    )
+    if not ok:
+        errores_rollback = _slurm_rollback(
+            account, qos, unix_user,
+            eliminar_usuario=usuario_creado_ahora
+        )
+        detalle = '; '.join(errores) or 'error desconocido'
+        if errores_rollback:
+            detalle += f' | Rollback incompleto: {"; ".join(errores_rollback)}'
+        flash(f'Slurm rechazó la configuración del account {account}: {detalle}', 'danger')
+        return redirect(url_for('dashboard'))
+
+    # 3) Asociar el usuario Unix al Account
+    ok, error = _slurm_asociar_usuario(unix_user, account)
+    if not ok:
+        errores_rollback = _slurm_rollback(
+            account, qos, unix_user,
+            eliminar_usuario=usuario_creado_ahora
+        )
+        detalle = error
+        if errores_rollback:
+            detalle += f' | Rollback incompleto: {"; ".join(errores_rollback)}'
+        flash(f'No se pudo asociar {unix_user} al account {account}: {detalle}', 'danger')
+        return redirect(url_for('dashboard'))
+
+    # 4) Recién con Slurm OK se actualiza la BD de la aplicación
     try:
         estado_anterior = solicitud.estado
         solicitud.estado = 'ACEPTADA'
-        solicitud.usuario_creado = True if request.form.get('usuario_creado') else False
-        solicitud.acceso_nodos = True if request.form.get('acceso_nodos') else False
-        solicitud.maquina_virtual = True if request.form.get('maquina_virtual') else False
+        solicitud.usuario_creado = True
+        solicitud.acceso_nodos = bool(request.form.get('acceso_nodos'))
+        solicitud.maquina_virtual = bool(request.form.get('maquina_virtual'))
         solicitud.detalles_mv = request.form.get('detalles_mv')
         solicitud.autorizado_por = request.form.get('autorizado_por') or session.get('user_name')
+        solicitud.slurm_unix_user = unix_user
+        solicitud.slurm_account = account
+        solicitud.slurm_qos = qos
+        solicitud.slurm_creado = True
+        solicitud.slurm_unix_user_creado = usuario_creado_ahora
 
         num_resolucion = f"RES-{datetime.now().year}-{solicitud.id_solicitud:03d}"
 
@@ -948,29 +1292,115 @@ def aceptar_solicitud(id):
             estado_anterior=estado_anterior,
             estado_nuevo='ACEPTADA',
             id_usuario=session.get('user_id'),
-            observacion='Solicitud aprobada'
+            observacion=(
+                f'Solicitud aprobada. Usuario Unix: {unix_user}; '
+                f'Account: {account}; QOS: {qos}'
+            )
         )
 
         db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        registrar_error(e, contexto='solicitud/aceptar: guardar aprobación en la BD')
+        flash(
+            f'Slurm quedó configurado (usuario {unix_user}, account {account}, '
+            f'qos {qos}) pero falló la actualización de la BD: {e}. '
+            'Corregí la BD manualmente; no se eliminaron los recursos de Slurm.',
+            'warning'
+        )
+        return redirect(url_for('dashboard'))
 
-        # ✅ ENVIAR CORREO DE NOTIFICACIÓN DE APROBACIÓN
-        destinatario = solicitud.correo_solicitante or (solicitud.usuario.correo_electronico if solicitud.usuario else None)
+    # Correo de aprobación al solicitante
+    try:
+        destinatario = correo_destinatario_solicitud(solicitud)
         if destinatario:
+            proyecto_html = escape(solicitud.nombre_proyecto or '')
+            usuario_html = escape(unix_user)
+            account_html = escape(account)
+            qos_html = escape(qos)
             cuerpo = f"""
-            <html><body style="font-family:Arial,sans-serif;padding:20px">
+            <html><body style="font-family:Arial,sans-serif;padding:20px;color:#1f2937">
                 <h2 style="color:#1a3668;">Solicitud ACEPTADA</h2>
-                <p>Tu proyecto <strong>{solicitud.nombre_proyecto}</strong> ha sido aprobado.</p>
+                <p>Tu proyecto <strong>{proyecto_html}</strong> ha sido aprobado.</p>
+                <table style="border-collapse:collapse;margin:12px 0">
+                    <tr>
+                        <td style="padding:4px 12px 4px 0;color:#6b7280;">Usuario Unix</td>
+                        <td><strong>{usuario_html}</strong></td>
+                    </tr>
+                    <tr>
+                        <td style="padding:4px 12px 4px 0;color:#6b7280;">Account</td>
+                        <td><strong>{account_html}</strong></td>
+                    </tr>
+                    <tr>
+                        <td style="padding:4px 12px 4px 0;color:#6b7280;">QOS</td>
+                        <td><strong>{qos_html}</strong></td>
+                    </tr>
+                </table>
                 <p>Ya puedes acceder a los recursos del clúster.</p>
             </body></html>
             """
-            enviar_correo(destinatario, f'Solicitud ACEPTADA - {solicitud.nombre_proyecto}', cuerpo)
-
-        flash(f'Solicitud #{id} aceptada.', 'success')
-
+            enviar_correo(
+                destinatario,
+                f'Solicitud ACEPTADA - {solicitud.nombre_proyecto}',
+                cuerpo
+            )
     except Exception as e:
-        registrar_error(e, contexto='solicitud/aceptar: aprobar solicitud')
+        registrar_error(e, contexto='solicitud/aceptar: enviar correo de aprobación')
+
+    flash(
+        f'Solicitud #{id} aceptada. Usuario: {unix_user} | '
+        f'Account: {account} | QOS: {qos}',
+        'success'
+    )
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/admin/slurm/borrar/<int:id_solicitud>', methods=['POST'])
+def borrar_slurm_solicitud(id_solicitud):
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    solicitud = Solicitud.query.get_or_404(id_solicitud)
+    account = (solicitud.slurm_account or '').strip()
+    qos = (solicitud.slurm_qos or '').strip()
+    unix_user = (solicitud.slurm_unix_user or '').strip()
+
+    if not (account or qos or unix_user):
+        flash(f'La solicitud #{id_solicitud} no tiene recursos Slurm registrados.', 'warning')
+        return redirect(url_for('dashboard'))
+
+    eliminar_usuario = bool(solicitud.slurm_unix_user_creado)
+
+    try:
+        errores = _slurm_rollback(
+            account, qos, unix_user,
+            eliminar_usuario=eliminar_usuario
+        )
+        if errores:
+            flash(
+                f'No se pudieron eliminar todos los recursos Slurm de la '
+                f'solicitud #{id_solicitud}: {"; ".join(errores)}. '
+                'Se conservaron los datos para reintentar.',
+                'warning'
+            )
+            return redirect(url_for('dashboard'))
+
+        solicitud.slurm_account = None
+        solicitud.slurm_qos = None
+        solicitud.slurm_unix_user = None
+        solicitud.slurm_creado = False
+        solicitud.slurm_unix_user_creado = False
+        db.session.commit()
+        flash(
+            f'Recursos Slurm de la solicitud #{id_solicitud} eliminados '
+            f'(usuario {unix_user or "—"}, account {account or "—"}, qos {qos or "—"}).',
+            'success'
+        )
+    except Exception as e:
         db.session.rollback()
-        flash(f'Error al procesar la aprobación: {str(e)}', 'danger')
+        registrar_error(e, contexto='admin/slurm/borrar: eliminar recursos de Slurm')
+        flash(f'Error al borrar los recursos Slurm: {e}', 'danger')
 
     return redirect(url_for('dashboard'))
 
@@ -2576,8 +3006,36 @@ def run_migrations():
 
             # Las migraciones de abajo usan SQL de PostgreSQL (SERIAL, JSONB,
             # ADD COLUMN IF NOT EXISTS). En SQLite/Windows db.create_all()
-            # ya crea el esquema completo, así que se omite el resto.
+            # ya crea el esquema completo; para bases SQLite existentes se
+            # agregan aquí las columnas nuevas que falten.
             if not app.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql'):
+                columnas_sqlite = {
+                    'configuracion_sistema': (
+                        ('slurm_container', "VARCHAR(100) DEFAULT 'slurmctld'"),
+                        ('slurm_default_fairshare', 'INTEGER DEFAULT 50'),
+                        ('slurm_default_maxwall', "VARCHAR(20) DEFAULT '07-00:00:00'"),
+                        ('slurm_default_cpu', 'INTEGER DEFAULT 64'),
+                        ('slurm_default_gpu', 'INTEGER DEFAULT 2'),
+                    ),
+                    'solicitudes': (
+                        ('slurm_account', 'VARCHAR(100)'),
+                        ('slurm_unix_user', 'VARCHAR(100)'),
+                        ('slurm_qos', 'VARCHAR(100)'),
+                        ('slurm_creado', 'BOOLEAN DEFAULT 0'),
+                        ('slurm_unix_user_creado', 'BOOLEAN DEFAULT 0'),
+                    ),
+                }
+                for tabla, columnas in columnas_sqlite.items():
+                    existentes = {
+                        fila[1] for fila in db.session.execute(
+                            db.text(f'PRAGMA table_info({tabla})')
+                        ).fetchall()
+                    }
+                    for nombre, tipo in columnas:
+                        if nombre not in existentes:
+                            db.session.execute(db.text(
+                                f'ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}'
+                            ))
                 db.session.commit()
                 return
 
@@ -2613,6 +3071,48 @@ def run_migrations():
             db.session.execute(db.text(
                 "ALTER TABLE configuracion_sistema "
                 "ADD COLUMN IF NOT EXISTS arandu_password VARCHAR(255) DEFAULT '.fnoguera2026.'"
+            ))
+
+            db.session.execute(db.text(
+                "ALTER TABLE configuracion_sistema "
+                "ADD COLUMN IF NOT EXISTS slurm_container VARCHAR(100) DEFAULT 'slurmctld'"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE configuracion_sistema "
+                "ADD COLUMN IF NOT EXISTS slurm_default_fairshare INTEGER DEFAULT 50"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE configuracion_sistema "
+                "ADD COLUMN IF NOT EXISTS slurm_default_maxwall VARCHAR(20) DEFAULT '07-00:00:00'"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE configuracion_sistema "
+                "ADD COLUMN IF NOT EXISTS slurm_default_cpu INTEGER DEFAULT 64"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE configuracion_sistema "
+                "ADD COLUMN IF NOT EXISTS slurm_default_gpu INTEGER DEFAULT 2"
+            ))
+
+            db.session.execute(db.text(
+                "ALTER TABLE solicitudes "
+                "ADD COLUMN IF NOT EXISTS slurm_account VARCHAR(100)"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE solicitudes "
+                "ADD COLUMN IF NOT EXISTS slurm_unix_user VARCHAR(100)"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE solicitudes "
+                "ADD COLUMN IF NOT EXISTS slurm_qos VARCHAR(100)"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE solicitudes "
+                "ADD COLUMN IF NOT EXISTS slurm_creado BOOLEAN DEFAULT false"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE solicitudes "
+                "ADD COLUMN IF NOT EXISTS slurm_unix_user_creado BOOLEAN DEFAULT false"
             ))
 
             db.session.execute(db.text("""

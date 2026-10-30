@@ -415,9 +415,9 @@
                         </div>
 
                         <div class="form-check form-switch mb-3">
-                            <input class="form-check-input" type="checkbox" name="usuario_creado" id="uc{{ s.id_solicitud }}">
+                            <input class="form-check-input" type="checkbox" id="uc{{ s.id_solicitud }}" checked disabled>
                             <label class="form-check-label small fw-bold" for="uc{{ s.id_solicitud }}">
-                                <i class="fas fa-user-plus me-1 text-info"></i> Usuario creado
+                                <i class="fas fa-user-plus me-1 text-info"></i> El usuario Unix se crea automáticamente
                             </label>
                         </div>
 
@@ -439,6 +439,30 @@
                             <label class="form-label small fw-bold">Detalles de Recursos Asignados</label>
                             <textarea name="detalles_mv" class="form-control form-control-premium" rows="2"
                                 placeholder="Ej: 4 vCPU, 8 GB RAM, 100 GB SSD..."></textarea>
+                        </div>
+
+                        <div class="row g-2 mb-3">
+                            <div class="col-12 col-sm-4">
+                                <label class="form-label small fw-bold" for="cpu{{ s.id_solicitud }}">CPU</label>
+                                <input type="number" min="0" step="1" name="cpu_limit"
+                                    id="cpu{{ s.id_solicitud }}"
+                                    class="form-control form-control-premium"
+                                    placeholder="CPU (default 64)">
+                            </div>
+                            <div class="col-12 col-sm-4">
+                                <label class="form-label small fw-bold" for="gpu{{ s.id_solicitud }}">GPU</label>
+                                <input type="number" min="0" step="1" name="gpu_limit"
+                                    id="gpu{{ s.id_solicitud }}"
+                                    class="form-control form-control-premium"
+                                    placeholder="GPU (default 2)">
+                            </div>
+                            <div class="col-12 col-sm-4">
+                                <label class="form-label small fw-bold" for="maxwall{{ s.id_solicitud }}">MaxWall</label>
+                                <input type="text" name="maxwall"
+                                    id="maxwall{{ s.id_solicitud }}"
+                                    class="form-control form-control-premium"
+                                    placeholder="MaxWall (default 07-00:00:00)">
+                            </div>
                         </div>
                     </div>
                     <div class="modal-footer border-0 px-4 pb-4 pt-0 gap-2">

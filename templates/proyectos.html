@@ -83,7 +83,7 @@
             <div class="col-md-3">
                 <div class="glass-card h-100 py-3 px-3 text-center">
                     <div class="fw-bold fs-4 text-primary">{{ cluster.jobs }} jobs · {{ cluster.users_active }} usuarios</div>
-                    <span class="text-muted small">trabajos contabilizados en el volcado Slurm</span>
+                    <span class="text-muted small">{% if _fuente_jobs == 'live' %}jobs contabilizados en vivo vía <code>sacct</code>{% elif _fuente_jobs == 'snapshot' %}jobs del último snapshot recibido{% else %}trabajos contabilizados en el volcado Slurm{% endif %}</span>
                 </div>
             </div>
             <div class="col-md-3">
@@ -231,7 +231,15 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <th>Investigadores</th>
                             <th>QOS · Limites TRES</th>
                             <th>FairShare</th>
-                            <th>Consumo real <span class="text-muted fw-normal">(CPU-h · GPU-h)</span></th>
+                            <th>Consumo real <span class="text-muted fw-normal">(CPU-h · GPU-h)</span>
+                                {% if _fuente_consumo == 'live' %}
+                                <span class="badge bg-success bg-opacity-10 text-success-emphasis">en vivo</span>
+                                {% elif _fuente_consumo == 'snapshot' %}
+                                <span class="badge bg-info bg-opacity-10 text-info-emphasis">snapshot</span>
+                                {% else %}
+                                <span class="badge bg-secondary bg-opacity-10 text-secondary">estático</span>
+                                {% endif %}
+                            </th>
                             <th>Particion</th>
                             <th>Estado</th>
                             <th>Finalizacion</th>
@@ -265,30 +273,36 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                                     </div>
                                 </div>
                             </td>
-                            <td style="min-width:220px;">
-                                {% if p.participaciones %}
+                            <td style="min-width:230px;">
+                                {% if p.investigadores %}
                                 <div class="d-flex flex-column gap-1">
-                                    {% for part in p.participaciones[:3] %}
-                                    <div class="d-flex align-items-center gap-1 flex-wrap">
-                                        <span class="badge {% if part.rol == 'PRINCIPAL' %}bg-primary{% elif part.rol == 'AYUDANTE' %}bg-info{% else %}bg-secondary{% endif %} bg-opacity-10 {% if part.rol == 'PRINCIPAL' %}text-primary{% elif part.rol == 'AYUDANTE' %}text-info-emphasis{% else %}text-secondary{% endif %}">
-                                            {{ part.rol }}
+                                    {% for inv in p.investigadores[:2] %}
+                                    <div class="d-flex flex-column mb-1">
+                                        <span class="fw-semibold small">{{ inv.nombre }}</span>
+                                        <span class="text-muted text-xs d-flex align-items-center gap-1 flex-wrap">
+                                            <span class="badge {% if inv.rol == 'PRINCIPAL' %}bg-primary text-primary{% elif inv.rol == 'AYUDANTE' %}bg-info text-info-emphasis{% else %}bg-secondary text-secondary{% endif %} bg-opacity-10">
+                                                {{ inv.rol }}
+                                            </span>
+                                            {% if inv.requiere_acceso %}
+                                            <span class="badge bg-success bg-opacity-10 text-success-emphasis">con acceso</span>
+                                            {% else %}
+                                            <span class="badge bg-secondary bg-opacity-10 text-secondary">sin acceso</span>
+                                            {% endif %}
+                                            <span class="badge bg-{% if inv.estado_acceso == 'ACTIVO' %}success{% elif inv.estado_acceso == 'PENDIENTE' %}warning text-dark{% else %}danger{% endif %} bg-opacity-10 {% if inv.estado_acceso == 'ACTIVO' %}text-success-emphasis{% elif inv.estado_acceso == 'PENDIENTE' %}text-warning-emphasis{% else %}text-danger-emphasis{% endif %}">
+                                                {{ inv.estado_acceso }}
+                                            </span>
                                         </span>
-                                        <span class="small">{{ part.nombre }}</span>
-                                        {% if part.requiere_acceso %}
-                                        <span class="badge {% if part.estado_acceso == 'ACTIVO' %}bg-success{% elif part.estado_acceso == 'PENDIENTE' %}bg-warning{% else %}bg-danger{% endif %} bg-opacity-10 {% if part.estado_acceso == 'ACTIVO' %}text-success-emphasis{% elif part.estado_acceso == 'PENDIENTE' %}text-warning-emphasis{% else %}text-danger-emphasis{% endif %}">
-                                            {{ part.estado_acceso }}
-                                        </span>
-                                        {% else %}
-                                        <span class="badge bg-secondary bg-opacity-10 text-secondary">sin acceso</span>
-                                        {% endif %}
                                     </div>
                                     {% endfor %}
-                                    {% if p.participaciones|length > 3 %}
-                                    <span class="text-muted text-xs">+{{ p.participaciones|length - 3 }} investigador(es) más</span>
+                                    {% if p.investigadores|length > 2 %}
+                                    <span class="text-muted text-xs"
+                                          title="{{ p.investigadores[2:]|map(attribute='nombre')|join(', ') }}">
+                                        +{{ p.investigadores|length - 2 }} más
+                                    </span>
                                     {% endif %}
                                 </div>
                                 {% else %}
-                                <span class="text-muted text-xs"><i class="fas fa-circle-info me-1"></i>Sin investigadores registrados (proyecto legacy)</span>
+                                <span class="text-muted text-xs"><i class="fas fa-circle-info me-1"></i>Sin investigadores registrados</span>
                                 {% endif %}
                             </td>
                             <td>
@@ -310,7 +324,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             </td>
                             <td style="min-width:190px;">
                                 {% if p.real.cpu_h == 0 and p.real.jobs == 0 %}
-                                <span class="text-muted text-xs"><i class="fas fa-circle-info me-1"></i>Sin consumo registrado en el volcado</span>
+                                <span class="text-muted text-xs"><i class="fas fa-circle-info me-1"></i>{% if _fuente_consumo == 'live' %}Sin consumo registrado en Slurm (90 días){% elif _fuente_consumo == 'snapshot' %}Sin consumo en el último snapshot{% else %}Sin consumo registrado en el volcado{% endif %}</span>
                                 {% else %}
                                 <div class="d-flex justify-content-between align-items-baseline mb-1">
                                     <span class="fw-bold">{{ "{:,.0f}".format(p.real.cpu_h) }} CPU-h</span>
@@ -381,13 +395,28 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                     <h6 class="fw-bold mb-0"><i class="fas fa-tasks me-2 text-primary"></i>{% if is_admin %}Jobs (entidad Jobs){% else %}Tus jobs{% endif %}
                         <span class="badge bg-primary bg-opacity-10 text-primary ms-1">{{ real_jobs|length }}</span>
                     </h6>
-                    {% if is_admin %}
+                    {% if _fuente_jobs == 'live' %}
+                    <span class="text-muted small"><i class="fas fa-circle-check text-success me-1"></i>Datos en vivo vía <code>sacct</code> · últimos 90 días</span>
+                    {% elif _fuente_jobs == 'snapshot' %}
+                    <span class="text-muted small"><i class="fas fa-satellite-dish text-primary me-1"></i>Último snapshot firmado recibido del clúster</span>
+                    {% elif is_admin %}
                     <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>El dump <code>slurm_acct_db.sql</code> es un ejemplo del formato de contabilizacion; los jobs reales se asocian a los accounts/proyectos</span>
                     {% else %}
                     <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Solo se listan los jobs asociados a los accounts de tus proyectos</span>
                     {% endif %}
                 </div>
             </div>
+            {% if _fuente_jobs == 'estatico' %}
+            <div class="alert alert-warning py-2 px-3 small mx-3 mb-2">
+                <i class="fas fa-exclamation-triangle me-1"></i>
+                No se pudo consultar Slurm en vivo. Se muestra el volcado estático de ejemplo.
+            </div>
+            {% elif _fuente_jobs == 'snapshot' %}
+            <div class="alert alert-info py-2 px-3 small mx-3 mb-2">
+                <i class="fas fa-satellite-dish me-1"></i>
+                Sin conexión SSH a Slurm en este momento: se muestra el último snapshot recibido por el canal firmado.
+            </div>
+            {% endif %}
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0 custom-table">
                     <thead>
@@ -409,7 +438,12 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         {% for j in real_jobs %}
                         {% set acc = j.account if j.account and j.account != 'NULL' else 'default' %}
                         <tr class="table-row-hover">
-                            <td class="ps-3"><code>{{ j.jobid }}</code></td>
+                            <td class="ps-3">
+                                <code>{{ j.jobid }}</code>
+                                {% if j.get('_fuente') == 'estatico' %}
+                                <span class="badge bg-warning text-dark ms-1" title="Job del volcado de ejemplo, no de Slurm">estático</span>
+                                {% endif %}
+                            </td>
                             <td class="text-muted small">{{ j.name }}</td>
                             <td><code>{{ j.user }}</code></td>
                             <td>
@@ -443,7 +477,9 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <td class="text-end pe-3 text-muted small">{{ j.time }}</td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="11" class="text-center text-muted py-4">Sin jobs en el volcado Slurm.</td></tr>
+                        <tr><td colspan="11" class="text-center text-muted py-4">
+                            {% if _fuente_jobs == 'live' %}Sin jobs registrados en Slurm en los últimos 90 días.{% elif _fuente_jobs == 'snapshot' %}Sin jobs en el último snapshot recibido.{% else %}Sin jobs en el volcado Slurm.{% endif %}
+                        </td></tr>
                         {% endfor %}
                     </tbody>
                 </table>
@@ -461,7 +497,16 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                     <span class="badge bg-primary bg-opacity-10 text-primary ms-1">Slurm Accounting</span></h6>
                 {% endif %}
                 {% if is_admin %}
-                <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Volcado <code>slurm_acct_db.sql</code> · <code>sreport cluster AccountUtilizationByUser</code></span>
+                <span class="text-muted small">
+                    <i class="fas fa-circle-info me-1"></i>
+                    {% if _fuente_consumo == 'live' %}
+                    En vivo · <code>sacct</code> / <code>sreport cluster AccountUtilizationByUser</code>
+                    {% elif _fuente_consumo == 'snapshot' %}
+                    Último snapshot firmado · <code>sreport cluster AccountUtilizationByUser</code>
+                    {% else %}
+                    Volcado <code>slurm_acct_db.sql</code> · <code>sreport cluster AccountUtilizationByUser</code>
+                    {% endif %}
+                </span>
                 {% else %}
                 <span class="text-muted small"><i class="fas fa-circle-info me-1"></i>Solo el consumo correspondiente a tus usuarios/accounts</span>
                 {% endif %}
@@ -496,7 +541,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             </td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="6" class="text-center text-muted py-3">Sin datos en el volcado Slurm.</td></tr>
+                        <tr><td colspan="6" class="text-center text-muted py-3">{% if _fuente_jobs == 'live' %}Sin datos de consumo en Slurm para el rango consultado.{% elif _fuente_jobs == 'snapshot' %}Sin datos de consumo en el último snapshot.{% else %}Sin datos en el volcado Slurm.{% endif %}</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>
@@ -504,7 +549,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
 
             <hr class="opacity-25 my-3">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-                <h6 class="fw-bold mb-0"><i class="fas fa-sitemap me-2 text-secondary"></i>{% if is_admin %}Accounts observados en el volcado{% else %}Tus accounts en el volcado{% endif %}</h6>
+                <h6 class="fw-bold mb-0"><i class="fas fa-sitemap me-2 text-secondary"></i>{% if is_admin %}Accounts observados{% else %}Tus accounts{% endif %}{% if _fuente_jobs == 'live' %} en vivo{% elif _fuente_jobs == 'snapshot' %} en el último snapshot{% else %} en el volcado{% endif %}</h6>
                 <span class="text-muted small">campo <code>--account=</code> de los jobs</span>
             </div>
             <div class="row g-2">
@@ -517,7 +562,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                     </div>
                 </div>
                 {% else %}
-                <div class="col-12 text-muted small">Sin datos en el volcado Slurm.</div>
+                <div class="col-12 text-muted small">{% if _fuente_jobs == 'live' %}Sin accounts con consumo en Slurm.{% elif _fuente_jobs == 'snapshot' %}Sin accounts en el último snapshot.{% else %}Sin datos en el volcado Slurm.{% endif %}</div>
                 {% endfor %}
             </div>
         </div>
@@ -657,9 +702,19 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                             <i class="fas fa-chart-bar me-1"></i>Consumo real (Slurm Accounting)
                         </p>
                         {% if p.real.cpu_h == 0 and p.real.jobs == 0 %}
-                        <p class="text-muted small mb-0">No se encontro consumo registrado para este investigador
+                        <p class="text-muted small mb-0">
+                            {% if _fuente_consumo == 'live' %}
+                            No se encontró consumo registrado para este proyecto
+                            (<code>{{ p.real.username }}</code> / account <code>{{ p.acct }}</code>) en Slurm.
+                            {% elif _fuente_consumo == 'snapshot' %}
+                            No se encontró consumo para este proyecto
+                            (<code>{{ p.real.username }}</code> / account <code>{{ p.acct }}</code>) en el último snapshot.
+                            {% else %}
+                            No se encontro consumo registrado para este investigador
                             (<code>{{ p.real.username }}</code>) en el volcado <code>slurm_acct_db.sql</code>.
-                            Revise que el correo del solicitante corresponda al usuario Unix del cluster.</p>
+                            Revise que el correo del solicitante corresponda al usuario Unix del cluster.
+                            {% endif %}
+                        </p>
                         {% else %}
                         <div class="ac-detail-row">
                             <span class="ac-detail-label">Usuario Unix asociado</span>

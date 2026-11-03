@@ -226,6 +226,48 @@
                             </button>
                         </form>
 
+                        <!-- Establecer clave HMAC manualmente -->
+                        <hr class="opacity-25 mt-4">
+                        <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+                            <p class="small text-muted mb-0">
+                                <i class="fas fa-keyboard me-1 text-info"></i>
+                                <strong>Establecer clave HMAC manualmente</strong>
+                            </p>
+                            {% if config.slurm_hmac_secret %}
+                            <span class="badge bg-success">Clave configurada</span>
+                            <code class="small">******</code>
+                            {% else %}
+                            <span class="badge bg-warning text-dark">Sin clave</span>
+                            {% endif %}
+                        </div>
+                        <form method="POST" action="/configuracion/guardar-clave-hmac" id="formHmacManual">
+                            <div class="input-group mb-2">
+                                <input type="password"
+                                       class="form-control form-control-premium font-monospace"
+                                       name="slurm_hmac_secret"
+                                       id="hmac_manual"
+                                       placeholder="{{ '****** (ya hay una clave configurada)' if config.slurm_hmac_secret else 'Pegá la clave HMAC del clúster (mín. 32 caracteres)' }}"
+                                       autocomplete="new-password"
+                                       spellcheck="false"
+                                       required
+                                       minlength="32">
+                                <button class="btn btn-outline-secondary" type="button"
+                                        onclick="toggleHmacVisibility()"
+                                        title="Mostrar/ocultar clave"
+                                        aria-label="Mostrar u ocultar clave">
+                                    <i class="fas fa-eye" id="hmacEyeIcon"></i>
+                                </button>
+                            </div>
+                            <div class="form-text mb-3">
+                                La clave debe coincidir con <code>SLURM_HMAC_SECRET</code> en el clúster.
+                                Si ya hay una clave configurada, el campo aparece vacío por seguridad;
+                                escribí una nueva para reemplazarla.
+                            </div>
+                            <button type="submit" class="btn btn-outline-primary">
+                                <i class="fas fa-save me-1"></i> Guardar clave HMAC
+                            </button>
+                        </form>
+
                         {% if nueva_clave %}
                         <div class="alert alert-warning mt-3 mb-0">
                             <p class="fw-bold small mb-2">
@@ -337,6 +379,31 @@
 
             checkFreshness();
             setInterval(checkFreshness, 60000);
+        })();
+
+        // ── Clave HMAC manual: mostrar/ocultar y validar longitud ─────
+        function toggleHmacVisibility() {
+            const input = document.getElementById('hmac_manual');
+            const icono = document.getElementById('hmacEyeIcon');
+            if (!input) return;
+            const oculta = input.type === 'password';
+            input.type = oculta ? 'text' : 'password';
+            if (icono) {
+                icono.className = oculta ? 'fas fa-eye-slash' : 'fas fa-eye';
+            }
+        }
+
+        (function () {
+            const form = document.getElementById('formHmacManual');
+            if (!form) return;
+            form.addEventListener('submit', function (event) {
+                const input = document.getElementById('hmac_manual');
+                const valor = input ? input.value.trim() : '';
+                if (valor.length < 32) {
+                    event.preventDefault();
+                    alert('La clave HMAC debe tener al menos 32 caracteres.');
+                }
+            });
         })();
     </script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>

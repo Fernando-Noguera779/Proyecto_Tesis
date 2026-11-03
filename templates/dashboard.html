@@ -321,6 +321,9 @@
                         <button class="btn-action btn-key" onclick="generarLlaves({{ s.id_solicitud }})" title="Generar Llaves SSH">
                             <i class="fas fa-key"></i>
                         </button>
+                        <button class="btn-action btn-key" onclick="regenerarLlaves({{ s.id_solicitud }}, this)" title="Regenerar Llaves SSH">
+                            <i class="fas fa-rotate"></i>
+                        </button>
                         {% endif %}
 
                         {% if s.estado == 'ACEPTADA' %}
@@ -1074,6 +1077,54 @@
             } finally {
                 btn.innerHTML = originalHtml;
                 btn.disabled = false;
+            }
+        }
+
+        async function regenerarLlaves(idSolicitud, btn) {
+            if (!confirm('⚠️ ¿Regenerar las claves SSH? La clave privada anterior dejará de funcionar inmediatamente. El usuario deberá descargar la nueva clave.')) {
+                return;
+            }
+
+            const boton = btn || null;
+            const originalHtml = boton ? boton.innerHTML : '';
+            if (boton) {
+                boton.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+                boton.disabled = true;
+            }
+
+            try {
+                const res = await fetch(`/admin/regenerar-llaves/${idSolicitud}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await res.json().catch(() => ({}));
+
+                if (!res.ok || !data.success) {
+                    alert('Error: ' + (data.error || `HTTP ${res.status}`));
+                    return;
+                }
+
+                // Reutiliza el modal existente de llaves SSH.
+                llavePrivadaGlobal = data.llave_privada;
+                usuarioGlobal = data.usuario;
+                hostGlobal = data.host_usado;
+                puertoGlobal = data.puerto_usado;
+
+                document.getElementById('modalSshUser').textContent = data.usuario;
+                document.getElementById('modalSshHost').textContent = `${data.host_usado} (Puerto: ${data.puerto_usado})`;
+                document.getElementById('modalSshKey').value = data.llave_privada;
+                document.getElementById('modalCmdChmod').textContent = `chmod 600 id_rsa_${data.usuario}`;
+                document.getElementById('modalCmdSsh').textContent = `ssh -i id_rsa_${data.usuario} ${data.usuario}@${data.host_usado} -p ${data.puerto_usado}`;
+
+                const modal = new bootstrap.Modal(document.getElementById('modalLlavesSSH'));
+                modal.show();
+            } catch (err) {
+                alert('Error de conexión: ' + err.message);
+            } finally {
+                if (boton) {
+                    boton.innerHTML = originalHtml;
+                    boton.disabled = false;
+                }
             }
         }
 

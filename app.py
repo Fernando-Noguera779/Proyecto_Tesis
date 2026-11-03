@@ -1086,6 +1086,406 @@ def _slurm_sacctmgr(args_lista):
         registrar_error(e, contexto='_slurm_sacctmgr: ejecutar sacctmgr')
         return False, '', str(e)
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#   Slurm Accounting EN VIVO (sacct / sreport) para /proyectos
+# ═══════════════════════════════════════════════════════════════════════
+# Todo se cachea 30 s: /proyectos puede recibir varias visitas seguidas y
+# cada consulta abre una sesión SSH al contenedor slurmctld. Con el caché
+# se evita golpear Slurm y se mantiene la vista rápida.
+_SLURM_LIVE_CACHE_TTL = 30
+_slurm_live_cache = {}
+_slurm_live_cache_lock = threading.Lock()
+
+
+def _slurm_cache_get(clave):
+    with _slurm_live_cache_lock:
+        item = _slurm_live_cache.get(clave)
+    if not item:
+        return None
+    ts, valor = item
+    if (time.time() - ts) > _SLURM_LIVE_CACHE_TTL:
+        return None
+    return valor
+
+
+def _slurm_cache_set(clave, valor):
+    with _slurm_live_cache_lock:
+        _slurm_live_cache[clave] = (time.time(), valor)
+
+
+def _slurm_comando_remoto(comando, timeout=25):
+    """Ejecuta un comando de Slurm dentro de slurmctld.
+
+    Orden: SSH por Paramiko (``ARANDU_SSH_PORT``) y, si no está disponible,
+    ``sudo -n docker exec <contenedor> ...``. El sshd del contenedor se
+    arranca a mano y no sobrevive a un reinicio, por eso el fallback local
+    es importante para que /proyectos siga mostrando datos reales.
+
+    Devuelve ``(ok, stdout, stderr)`` y nunca lanza excepciones.
+    """
+    errores = []
+
+    try:
+        codigo, salida, error = _ssh_ejecutar(comando, timeout=timeout)
+        # Salida vacía con código 0 es válida (p. ej. sacct sin jobs en el rango).
+        if codigo == 0:
+            return True, salida or '', ''
+        errores.append(f'SSH: {(error or salida or "sin salida").strip()}')
+    except Exception as e:
+        errores.append(f'SSH: {e}')
+
+    # Fallback: el servicio systemd corre en el host Linux del clúster.
+    try:
+        cfg = get_configuracion()
+        container = (cfg.slurm_container if cfg else None) or 'slurmctld'
+    except Exception:
+        container = 'slurmctld'
+
+    docker_bin = next(
+        (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
+         if os.path.exists(p)),
+        None,
+    )
+    if docker_bin:
+        try:
+            resultado = subprocess.run(
+                ['/usr/bin/sudo', '-n', docker_bin, 'exec', container,
+                 '/bin/sh', '-c', comando],
+                capture_output=True, text=True, timeout=timeout
+            )
+            if resultado.returncode == 0:
+                return True, resultado.stdout or '', resultado.stderr or ''
+            errores.append(
+                f'docker exec: {(resultado.stderr or resultado.stdout or "").strip()}'
+            )
+        except Exception as e:
+            errores.append(f'docker exec: {e}')
+
+    return False, '', ' | '.join(x for x in errores if x)
+
+
+def _slurm_gpu_de_gres(valor):
+    """Extrae la cantidad de GPUs de ``AllocGRES``.
+
+    Formatos vistos en Slurm: ``gpu:1``, ``gpu:tesla:2``, ``gres/gpu=1`` y
+    listas separadas por coma. Se ignoran valores vacíos/N/A.
+    """
+    total = 0
+    for trozo in (valor or '').split(','):
+        trozo = trozo.strip()
+        if not trozo or trozo.upper() in ('N/A', 'NONE', '(NULL)'):
+            continue
+        if 'gpu' not in trozo.lower():
+            continue
+        numeros = re.findall(r'\d+', trozo)
+        if numeros:
+            total += int(numeros[-1])
+    return total
+
+
+def _slurm_elapsed_horas(valor):
+    """Convierte ``[D-]HH:MM:SS`` (o ``MM:SS``) a horas decimales."""
+    valor = (valor or '').strip()
+    if not valor or valor.upper() in ('INVALID', 'UNKNOWN', 'N/A', 'NONE'):
+        return 0.0
+
+    dias = 0
+    if '-' in valor:
+        parte_dias, valor = valor.split('-', 1)
+        try:
+            dias = int(parte_dias)
+        except (TypeError, ValueError):
+            dias = 0
+
+    try:
+        numeros = [float(x) for x in valor.split(':')]
+    except (TypeError, ValueError):
+        return 0.0
+
+    if len(numeros) == 3:
+        horas, minutos, segundos = numeros
+    elif len(numeros) == 2:
+        horas, minutos, segundos = numeros[0], numeros[1], 0.0
+    elif len(numeros) == 1:
+        horas, minutos, segundos = numeros[0], 0.0, 0.0
+    else:
+        return 0.0
+
+    return dias * 24.0 + horas + minutos / 60.0 + segundos / 3600.0
+
+
+def _slurm_entero(valor, defecto=0):
+    try:
+        return int(str(valor).strip())
+    except (TypeError, ValueError):
+        return defecto
+
+
+def _slurm_jobs_en_vivo(dias=90):
+    """Consulta ``sacct`` una sola vez para todo el clúster.
+
+    Una única llamada evita N conexiones SSH (una por proyecto). Devuelve
+    una lista de dicts con el mismo contrato que ``slurm_data.job_queue``
+    más ``_elapsed_h`` y ``gpu_num`` para calcular consumo.
+    """
+    fecha_inicio = (datetime.now() - timedelta(days=max(1, int(dias)))).strftime('%Y-%m-%d')
+    formato = ('JobID,JobName,User,Account,Partition,State,AllocCPUS,'
+               'AllocGRES,NodeList,Start,Elapsed')
+    comando = (
+        f'sacct -a --starttime={fecha_inicio} --format={formato} '
+        '--noheader --parsable2'
+    )
+
+    ok, salida, error = _slurm_comando_remoto(comando, timeout=20)
+    if not ok:
+        # Algunos contenedores no tienen /usr/bin en el PATH del shell no interactivo.
+        ok, salida, error = _slurm_comando_remoto(
+            f'/usr/bin/sacct -a --starttime={fecha_inicio} --format={formato} '
+            '--noheader --parsable2',
+            timeout=20
+        )
+    if not ok:
+        raise RuntimeError(error or 'sacct no devolvió datos')
+
+    jobs = []
+    for linea in (salida or '').splitlines():
+        linea = linea.strip()
+        if not linea:
+            continue
+        campos = linea.split('|')
+        if len(campos) < 11:
+            continue
+
+        jobid = campos[0].strip()
+        # Los pasos de job (22.batch, 22.extern, 22.0) duplican el mismo job.
+        if not jobid or '.' in jobid:
+            continue
+
+        account = campos[3].strip() if campos[3].strip() not in ('', 'NULL') else 'default'
+        gpu_num = _slurm_gpu_de_gres(campos[7])
+        elapsed = campos[10].strip()
+
+        jobs.append({
+            'jobid': jobid,
+            'name': campos[1].strip() or '(sin nombre)',
+            'user': campos[2].strip() or '—',
+            'account': account,
+            'partition': campos[4].strip() or '—',
+            'state': campos[5].strip() or 'UNKNOWN',
+            'cpus': _slurm_entero(campos[6], 0),
+            'gpu': gpu_num,
+            'gpu_num': gpu_num,
+            'node': campos[8].strip() or '—',
+            'start': campos[9].strip() or '—',
+            'time': elapsed or '—',
+            '_fuente': 'live',
+            '_elapsed_h': _slurm_elapsed_horas(elapsed),
+        })
+
+    # Más recientes primero (JobID numérico cuando sea posible).
+    jobs.sort(key=lambda j: _slurm_entero(j.get('jobid'), 0), reverse=True)
+    return jobs
+
+
+def _slurm_jobs_con_fuente(dias=90):
+    """Devuelve ``(jobs, fuente)`` con ``fuente`` en ``live``/``estatico``.
+
+    Si ``sacct`` falla (sshd caído, timeout, Slurm sin datos) se usa el
+    volcado estático para que la página nunca quede vacía o con error.
+    """
+    clave = ('jobs', dias)
+    cacheado = _slurm_cache_get(clave)
+    if cacheado is not None:
+        return cacheado
+
+    try:
+        valor = (_slurm_jobs_en_vivo(dias), 'live')
+    except Exception as e:
+        registrar_error(
+            e, contexto=f'_slurm_jobs_recientes: consultar sacct ({dias} días)'
+        )
+        try:
+            jobs = slurm_data.job_queue(limit=60)
+            for j in jobs:
+                j['_fuente'] = 'estatico'
+            valor = (jobs, 'estatico')
+        except Exception as e2:
+            registrar_error(
+                e2, contexto='_slurm_jobs_recientes: fallback estático'
+            )
+            valor = ([], 'estatico')
+
+    _slurm_cache_set(clave, valor)
+    return valor
+
+
+def _slurm_jobs_recientes(dias=90):
+    """Jobs reales de los últimos ``dias`` (lista vacía si Slurm no responde)."""
+    jobs, fuente = _slurm_jobs_con_fuente(dias)
+    return jobs if fuente == 'live' else []
+
+
+def _slurm_consumo_en_vivo(jobs, dias=90):
+    """Combina ``sreport`` (CPU-h) con ``sacct`` (jobs, GPU-h, usuarios).
+
+    Devuelve ``(dict_por_account, sreport_ok)``. ``sreport`` aporta el
+    consumo contable exacto; si no está disponible, se calcula con los
+    jobs de ``sacct`` para no perder la columna "Consumo real".
+    """
+    fin = datetime.now().strftime('%Y-%m-%d')
+    inicio = (datetime.now() - timedelta(days=max(1, int(dias)))).strftime('%Y-%m-%d')
+    comando = (
+        f'sreport cluster AccountUtilizationByUser start={inicio} end={fin} '
+        '-t hours --parsable2 --noheader'
+    )
+
+    ok, salida, error = _slurm_comando_remoto(comando, timeout=20)
+    if not ok:
+        ok, salida, error = _slurm_comando_remoto(
+            f'/usr/bin/sreport cluster AccountUtilizationByUser start={inicio} '
+            f'end={fin} -t hours --parsable2 --noheader',
+            timeout=20
+        )
+
+    sreport_ok = bool(ok)
+    consumo = {}
+
+    def _acct(account):
+        return consumo.setdefault(account, {
+            'cpu_h': 0.0, 'gpu_h': 0.0, 'mem_gb_h': 0.0,
+            'jobs': 0, 'gpu_jobs': 0, 'users': set(),
+        })
+
+    if sreport_ok:
+        # Formato por defecto: Account|Login|Proper|Used (Used en horas con -t hours).
+        for linea in (salida or '').splitlines():
+            campos = [c.strip() for c in linea.split('|')]
+            if len(campos) < 4:
+                continue
+            account = campos[0]
+            if not account or account.lower() == 'account':
+                continue
+            try:
+                usado = float(campos[3])
+            except (TypeError, ValueError):
+                continue
+            d = _acct(account)
+            d['cpu_h'] += usado
+            if campos[1]:
+                d['users'].add(campos[1])
+
+    # Complemento con sacct: jobs, GPU-h, memoria (no disponible en el reporte)
+    for j in jobs or []:
+        account = (j.get('account') or '').strip()
+        if not account or account == 'NULL':
+            account = 'default'
+        d = _acct(account)
+        d['jobs'] += 1
+        elapsed = float(j.get('_elapsed_h') or 0.0)
+        gpu = _slurm_entero(j.get('gpu_num', j.get('gpu', 0)), 0)
+        if gpu:
+            d['gpu_jobs'] += 1
+            d['gpu_h'] += elapsed * gpu
+        if not sreport_ok:
+            # Sin sreport, aproximamos CPU-h con AllocCPUS * Elapsed.
+            d['cpu_h'] += elapsed * _slurm_entero(j.get('cpus'), 0)
+        usuario = (j.get('user') or '').strip()
+        if usuario and usuario != '—':
+            d['users'].add(usuario)
+
+    # Redondear y convertir sets a listas para Jinja/JSON.
+    for d in consumo.values():
+        d['cpu_h'] = round(d['cpu_h'], 1)
+        d['gpu_h'] = round(d['gpu_h'], 1)
+        d['mem_gb_h'] = round(d['mem_gb_h'], 0)
+        d['users'] = sorted(d['users'])
+
+    return consumo, sreport_ok
+
+
+def _slurm_consumo_con_fuente(dias=90, jobs=None, fuente_jobs=None):
+    """Devuelve ``(consumo_por_account, fuente)`` con caché de 30 s."""
+    clave = ('consumo', dias)
+    cacheado = _slurm_cache_get(clave)
+    if cacheado is not None:
+        return cacheado
+
+    if jobs is None:
+        jobs, fuente_jobs = _slurm_jobs_con_fuente(dias)
+    if fuente_jobs is None:
+        fuente_jobs = 'live' if jobs and not any(j.get('_fuente') == 'estatico' for j in jobs) else 'estatico'
+
+    try:
+        # Coherencia: si sacct cayó al volcado estático, el consumo también
+        # debe ser estático. Mezclar jobs de ejemplo con sreport real daría
+        # jobs/GPU-h falsos en la misma fila.
+        if fuente_jobs != 'live':
+            raise RuntimeError('sacct no disponible; usar consumo estático')
+        consumo, sreport_ok = _slurm_consumo_en_vivo(jobs, dias)
+        valor = (consumo, 'live')
+    except Exception as e:
+        registrar_error(
+            e, contexto=f'_slurm_consumo_por_account: consultar sreport ({dias} días)'
+        )
+        try:
+            consumo = {
+                a['account']: {
+                    'cpu_h': a.get('cpu_h', 0.0),
+                    'gpu_h': a.get('gpu_h', 0.0),
+                    'mem_gb_h': a.get('mem_gb_h', 0.0),
+                    'jobs': a.get('jobs', 0),
+                    'gpu_jobs': 0,
+                    'users': a.get('users', []),
+                }
+                for a in slurm_data.account_usage()
+            }
+            valor = (consumo, 'estatico')
+        except Exception as e2:
+            registrar_error(
+                e2, contexto='_slurm_consumo_por_account: fallback estático'
+            )
+            valor = ({}, 'estatico')
+
+    _slurm_cache_set(clave, valor)
+    return valor
+
+
+def _slurm_consumo_por_account(dias=90):
+    """Consumo real por account (CPU-h/GPU-h/jobs/usuarios)."""
+    consumo, fuente = _slurm_consumo_con_fuente(dias)
+    return consumo if fuente == 'live' else {}
+
+
+def _slurm_usuarios_desde_jobs(jobs):
+    """Agrega los jobs en vivo por usuario Unix para la tabla de consumo."""
+    usuarios = {}
+    for j in jobs or []:
+        nombre = (j.get('user') or '').strip()
+        if not nombre or nombre == '—':
+            continue
+        d = usuarios.setdefault(nombre, {
+            'username': nombre, 'jobs': 0, 'gpu_jobs': 0,
+            'cpu_h': 0.0, 'gpu_h': 0.0, 'mem_gb_h': 0.0,
+        })
+        elapsed = float(j.get('_elapsed_h') or 0.0)
+        gpu = _slurm_entero(j.get('gpu_num', j.get('gpu', 0)), 0)
+        d['jobs'] += 1
+        d['cpu_h'] += elapsed * _slurm_entero(j.get('cpus'), 0)
+        if gpu:
+            d['gpu_jobs'] += 1
+            d['gpu_h'] += elapsed * gpu
+
+    out = sorted(usuarios.values(), key=lambda u: -u['cpu_h'])
+    total_cpu = sum(u['cpu_h'] for u in out) or 1.0
+    for u in out:
+        u['cpu_h'] = round(u['cpu_h'], 1)
+        u['gpu_h'] = round(u['gpu_h'], 1)
+        u['mem_gb_h'] = round(u['mem_gb_h'], 0)
+        u['share_cpu'] = int(u['cpu_h'] / total_cpu * 100)
+    return out
+
+
 def _slurm_crear_usuario_unix(unix_user):
     """Crea el usuario Unix en el host y en el contenedor slurmctld."""
     # ── 1. Crear en el HOST ─────────────────────────────────────
@@ -2440,11 +2840,18 @@ def proyectos():
     user = db.session.get(Usuario, user_id)
     is_admin = bool(user and user.es_administrador)
 
+    # Copia del último snapshot empujado por el clúster (HMAC). Se usa como
+    # respaldo antes del dump estático si sacct/sreport no están disponibles.
+    snapshot_jobs = []
+    snapshot_accounts = []
+
     try:
         real_overview, breakdown, real_monthly = get_latest_slurm_data()
         if breakdown.get('_fuente') == 'snapshot':
             real_accounts = breakdown.get('accounts') or []
             real_jobs = breakdown.get('jobs') or []
+            snapshot_jobs = list(real_jobs)
+            snapshot_accounts = list(real_accounts)
         else:
             real_accounts = []
             real_jobs = []
@@ -2485,6 +2892,64 @@ def proyectos():
         'month_gpu_h': (real_monthly[-1] if real_monthly else {}).get('gpu_h', 0),
     }
 
+    # ── Jobs y consumo EN VIVO (sacct / sreport) ─────────────────────
+    # Una sola consulta cacheada 30 s para todo el clúster: evita N
+    # conexiones SSH (una por proyecto) y mantiene /proyectos liviano.
+    # Si Slurm no responde se conserva el volcado estático y la UI avisa.
+    try:
+        real_jobs, _fuente_jobs = _slurm_jobs_con_fuente()
+    except Exception as e:
+        registrar_error(e, contexto='proyectos: obtener jobs en vivo')
+        real_jobs, _fuente_jobs = [], 'estatico'
+
+    if _fuente_jobs == 'estatico' and snapshot_jobs:
+        # Un snapshot firmado del clúster es más fiel que el dump de ejemplo.
+        real_jobs = snapshot_jobs
+        _fuente_jobs = 'snapshot'
+
+    try:
+        consumo_live, _fuente_consumo = _slurm_consumo_con_fuente(
+            jobs=real_jobs, fuente_jobs=_fuente_jobs
+        )
+    except Exception as e:
+        registrar_error(e, contexto='proyectos: obtener consumo en vivo')
+        consumo_live, _fuente_consumo = {}, 'estatico'
+
+    if _fuente_jobs == 'snapshot' and snapshot_accounts:
+        real_accounts = snapshot_accounts
+        _fuente_consumo = 'snapshot'
+
+    if _fuente_consumo == 'live':
+        # Los datos reales mandan: reemplazamos las cuentas del volcado.
+        real_accounts = [
+            {
+                'account': cuenta,
+                'jobs': datos.get('jobs', 0),
+                'gpu_jobs': datos.get('gpu_jobs', 0),
+                'cpu_h': datos.get('cpu_h', 0.0),
+                'gpu_h': datos.get('gpu_h', 0.0),
+                'mem_gb_h': datos.get('mem_gb_h', 0.0),
+                'users': datos.get('users', []),
+            }
+            for cuenta, datos in consumo_live.items()
+        ]
+        real_accounts.sort(key=lambda a: -a['cpu_h'])
+
+    if _fuente_jobs == 'live':
+        # El consumo por usuario del volcado ya no representa al clúster.
+        real_users = _slurm_usuarios_desde_jobs(real_jobs)
+
+    if _fuente_jobs == 'live' or _fuente_consumo == 'live':
+        cluster_summary.update({
+            'cpu_h': round(sum(a.get('cpu_h', 0) for a in real_accounts), 1),
+            'gpu_h': round(sum(a.get('gpu_h', 0) for a in real_accounts), 1),
+            'jobs': len(real_jobs),
+            'users_active': len({
+                (j.get('user') or '').lower()
+                for j in real_jobs if (j.get('user') or '').strip()
+            }),
+        })
+
     chart_monthly = {
         'labels': [m['label'] for m in real_monthly],
         'cpu_h': [m['cpu_h'] for m in real_monthly],
@@ -2503,7 +2968,13 @@ def proyectos():
     }
     real_by_user = {u['username']: u for u in real_users}
     real_by_account = {a['account']: a for a in real_accounts}
-    tot_cpu_h = sum(u['cpu_h'] for u in real_users) or 1
+    # El % del cluster se calcula sobre las cuentas (que incluyen consumo de
+    # todos sus usuarios); si no hay cuentas, se usa el total por usuario.
+    tot_cpu_h = (
+        sum(a.get('cpu_h', 0) for a in real_accounts)
+        or sum(u['cpu_h'] for u in real_users)
+        or 1
+    )
 
     proyectos_reales = (
         db.session.query(Proyecto)
@@ -2586,16 +3057,16 @@ def proyectos():
         ru = real_by_user.get(username)
         fuente = None
 
-        if ra and ra.get('jobs'):
+        if ra:
             fuente = 'account'
             real = {
                 'username': investigador,
-                'jobs': ra['jobs'],
-                'gpu_jobs': 0,
-                'cpu_h': ra['cpu_h'],
-                'gpu_h': ra['gpu_h'],
-                'mem_gb_h': ra['mem_gb_h'],
-                'share_cpu': int(ra['cpu_h'] / tot_cpu_h * 100),
+                'jobs': ra.get('jobs', 0),
+                'gpu_jobs': ra.get('gpu_jobs', 0),
+                'cpu_h': ra.get('cpu_h', 0.0),
+                'gpu_h': ra.get('gpu_h', 0.0),
+                'mem_gb_h': ra.get('mem_gb_h', 0.0),
+                'share_cpu': int(ra.get('cpu_h', 0.0) / tot_cpu_h * 100),
             }
         elif ru:
             fuente = 'usuario'
@@ -2627,6 +3098,8 @@ def proyectos():
             'fecha_fin': s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else 'N/A',
             'real': real,
             'participaciones': participaciones,
+            # Alias explícito para la columna "Investigadores" de proyectos.html.
+            'investigadores': participaciones,
             'num_investigadores': len(participaciones),
             'con_acceso': sum(
                 1 for x in participaciones
@@ -2674,6 +3147,7 @@ def proyectos():
     return render_template('proyectos.html', is_admin=is_admin, proyectos=db_proyectos,
                            cluster=cluster_summary, mis_kpis=mis_kpis, real_users=real_users,
                            real_accounts=real_accounts, real_jobs=real_jobs,
+                           _fuente_jobs=_fuente_jobs, _fuente_consumo=_fuente_consumo,
                            tot_cpu_h=tot_cpu_h, breakdown=breakdown,
                            chart_monthly=chart_monthly, chart_software=chart_software,
                            chart_nodes=chart_nodes, chart_partitions=chart_partitions,
@@ -3245,6 +3719,57 @@ def descartar_clave_slurm():
     return redirect(url_for('configuracion'))
 
 
+@app.route('/configuracion/guardar-clave-hmac', methods=['POST'])
+def guardar_clave_hmac_manual():
+    """Permite fijar manualmente la clave HMAC que ya usa el clúster.
+
+    La clave se guarda en texto plano, igual que en ``rotar_clave_slurm``.
+    Para endurecerlo se podría cifrar con Fernet antes de persistirla; no
+    forma parte de esta iteración. Nunca se loguea ni se devuelve al cliente.
+    """
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    clave = (request.form.get('slurm_hmac_secret') or '').strip()
+    if not clave:
+        flash('La clave HMAC no puede estar vacía.', 'danger')
+        return redirect(url_for('configuracion'))
+    if len(clave) < 32:
+        flash('La clave HMAC debe tener al menos 32 caracteres.', 'danger')
+        return redirect(url_for('configuracion'))
+
+    cfg = get_configuracion()
+    if (cfg.slurm_hmac_secret or '') == clave:
+        # Evita un commit innecesario y confusión sobre si cambió la clave.
+        flash('La clave ingresada es igual a la actual; no se realizaron cambios.', 'info')
+        return redirect(url_for('configuracion'))
+
+    cfg.slurm_hmac_secret = clave
+    cfg.actualizada = datetime.now()
+    db.session.commit()
+
+    # Una clave generada con "rotar" ya no es la activa: ocultarla.
+    session.pop('_nueva_clave_hmac', None)
+
+    flash('Clave HMAC actualizada manualmente.', 'success')
+    return redirect(url_for('configuracion'))
+
+
+@app.route('/api/configuracion/hmac-mask', methods=['GET'])
+def api_hmac_mask():
+    """Devuelve si hay clave HMAC y su máscara, sin exponer el valor real."""
+    if 'user_id' not in session or not session.get('is_admin'):
+        return jsonify({'error': 'No autorizado'}), 401
+
+    cfg = get_configuracion()
+    tiene = bool(cfg and cfg.slurm_hmac_secret)
+    return jsonify({
+        'has_value': tiene,
+        'masked': '******' if tiene else ''
+    })
+
+
 @app.route('/api/slurm/push', methods=['GET'])
 def api_slurm_push_info():
     return jsonify({'endpoint': '/api/slurm/push', 'metodo': 'POST', 'estado': 'ok'})
@@ -3301,6 +3826,252 @@ def no_cache(response):
 def logout():
     session.clear()
     return redirect(url_for('index'))
+
+
+# ── Helpers de conexión SSH a ARANDU / slurmctld ─────────────────────
+# Por defecto el servidor NO conserva la clave privada después de entregarla
+# al usuario: se borra id_rsa y quedan solo id_rsa.pub + authorized_keys.
+ELIMINAR_PRIVADA_TRAS_ENTREGA = True
+
+
+def _ssh_config_arandu():
+    """Devuelve (host, puerto, usuario, password) de configuracion_sistema."""
+    cfg = get_configuracion()
+    host = (cfg.arandu_host if cfg else None) or 'localhost'
+    usuario = (cfg.arandu_user if cfg else None) or 'root'
+    password = (cfg.arandu_password if cfg else None) or 'root'
+    try:
+        puerto = int(os.environ.get('ARANDU_SSH_PORT', 3022))
+    except (TypeError, ValueError):
+        puerto = 3022
+    return host, puerto, usuario, password
+
+
+def _ssh_conectar(host, puerto, usuario, password):
+    """Abre una sesión Paramiko. Reutilizable para varios comandos."""
+    cliente = paramiko.SSHClient()
+    cliente.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    cliente.connect(
+        hostname=host,
+        port=puerto,
+        username=usuario,
+        password=password,
+        timeout=15
+    )
+    return cliente
+
+
+def _ssh_ejecutar(cmd, cliente=None, timeout=30):
+    """Ejecuta un comando remoto y devuelve ``(codigo, stdout, stderr)``.
+
+    Si ``cliente`` es None se abre (y cierra) una conexión nueva usando la
+    configuración ARANDU. Al pasar una sesión existente se evita reconectar
+    por cada comando del flujo de regeneración.
+    """
+    propio = cliente is None
+    if propio:
+        host, puerto, usuario, password = _ssh_config_arandu()
+        cliente = _ssh_conectar(host, puerto, usuario, password)
+    try:
+        _stdin, stdout, stderr = cliente.exec_command(cmd, timeout=timeout)
+        codigo = stdout.channel.recv_exit_status()
+        salida = stdout.read().decode('utf-8', errors='replace')
+        error = stderr.read().decode('utf-8', errors='replace')
+        return codigo, salida, error
+    finally:
+        if propio:
+            cliente.close()
+
+
+@app.route('/admin/regenerar-llaves/<int:id_solicitud>', methods=['POST'])
+def regenerar_llaves_investigador(id_solicitud):
+    """Regenera el par SSH del investigador conservando un backup del .ssh previo.
+
+    La clave anterior deja de funcionar al instante. El backup permite al
+    administrador recuperar authorized_keys si el usuario nunca descargó su
+    clave privada.
+    """
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'No autorizado'}), 401
+
+    solicitud = Solicitud.query.get_or_404(id_solicitud)
+
+    # Solo administradores o el propio solicitante pueden regenerar sus claves.
+    if not session.get('is_admin') and solicitud.id_usuario_solicitante != user_id:
+        return jsonify({'error': 'No autorizado'}), 403
+
+    if solicitud.estado != 'ACEPTADA' or not solicitud.acceso_nodos:
+        return jsonify({
+            'error': 'La solicitud debe estar ACEPTADA y con acceso a nodos.'
+        }), 400
+
+    nombre_investigador = solicitud.nombre_solicitante or (
+        solicitud.usuario.nombre_apellido if solicitud.usuario else ''
+    )
+
+    # Se prefiere el usuario Unix ya registrado en el investigador; si todavía
+    # no existe, se deriva con la función canónica del proyecto.
+    investigador = None
+    if solicitud.id_usuario_solicitante:
+        investigador = Investigador.query.filter_by(
+            id_usuario=solicitud.id_usuario_solicitante
+        ).first()
+    if investigador is None and solicitud.correo_solicitante:
+        investigador = _buscar_investigador_por_correo(solicitud.correo_solicitante)
+
+    usuario_unix = (
+        (investigador.unix_user if investigador else '')
+        or unix_user_desde_nombre(nombre_investigador)
+        or ''
+    ).strip()
+
+    # Validación defensiva antes de interpolar en comandos de shell.
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', usuario_unix):
+        return jsonify({
+            'error': 'No se pudo determinar un usuario Unix válido para la solicitud.'
+        }), 400
+
+    host, puerto, ssh_usuario, ssh_password = _ssh_config_arandu()
+    base = f'/home/{usuario_unix}'
+    ssh_dir = f'{base}/.ssh'
+    timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
+    backup_dir = f'{ssh_dir}.bak.{timestamp}'
+
+    cliente = None
+    try:
+        cliente = _ssh_conectar(host, puerto, ssh_usuario, ssh_password)
+
+        # 1) Garantizar que el usuario Unix exista.
+        codigo, salida, error = _ssh_ejecutar(
+            f"id {usuario_unix} >/dev/null 2>&1 || "
+            f"useradd -m -s /bin/bash {usuario_unix}",
+            cliente
+        )
+        if codigo != 0:
+            raise RuntimeError(
+                f'No se pudo asegurar el usuario Unix {usuario_unix}: '
+                f'{(error or salida).strip()}'
+            )
+
+        # 2) Backup del .ssh actual antes de borrarlo. Si ya existe un backup
+        # con el mismo timestamp se aborta para no perder el anterior.
+        comando_backup = (
+            f"if [ -d {ssh_dir} ]; then "
+            f"if [ -e {backup_dir} ]; then echo 'BACKUP_EXISTS'; exit 3; fi; "
+            f"cp -a {ssh_dir} {backup_dir} && rm -rf {ssh_dir} "
+            f"&& echo 'BACKUP_OK'; "
+            f"else echo 'SIN_SSH'; fi"
+        )
+        codigo, salida, error = _ssh_ejecutar(comando_backup, cliente)
+        if codigo != 0:
+            raise RuntimeError(
+                f'No se pudo respaldar {ssh_dir}: '
+                f'{(error or salida).strip() or "backup existente"}'
+            )
+        backup_real = backup_dir if 'BACKUP_OK' in salida else ''
+
+        # 3) Recrear .ssh con permisos correctos.
+        codigo, salida, error = _ssh_ejecutar(
+            f"mkdir -p {ssh_dir} && "
+            f"chown {usuario_unix}:{usuario_unix} {ssh_dir} && "
+            f"chmod 700 {ssh_dir}",
+            cliente
+        )
+        if codigo != 0:
+            raise RuntimeError(
+                f'No se pudo preparar {ssh_dir}: {(error or salida).strip()}'
+            )
+
+        # 4) Nuevo par RSA 4096 (sin passphrase, como el flujo original).
+        codigo, salida, error = _ssh_ejecutar(
+            f"su - {usuario_unix} -c \"ssh-keygen -t rsa -b 4096 "
+            f"-f {ssh_dir}/id_rsa -N '' -q\"",
+            cliente
+        )
+        if codigo != 0:
+            raise RuntimeError(
+                f'No se pudo generar el par de claves: {(error or salida).strip()}'
+            )
+
+        # 5) authorized_keys con la nueva pública y permisos finales.
+        codigo, salida, error = _ssh_ejecutar(
+            f"cp {ssh_dir}/id_rsa.pub {ssh_dir}/authorized_keys && "
+            f"chown -R {usuario_unix}:{usuario_unix} {ssh_dir} && "
+            f"chmod 700 {ssh_dir} && "
+            f"chmod 600 {ssh_dir}/id_rsa {ssh_dir}/authorized_keys && "
+            f"chmod 644 {ssh_dir}/id_rsa.pub",
+            cliente
+        )
+        if codigo != 0:
+            raise RuntimeError(
+                f'No se pudieron ajustar los permisos de {ssh_dir}: '
+                f'{(error or salida).strip()}'
+            )
+
+        # 6) Leer la privada ANTES de eliminarla del servidor.
+        codigo, llave_privada, error = _ssh_ejecutar(
+            f"cat {ssh_dir}/id_rsa", cliente
+        )
+        if codigo != 0 or not llave_privada.strip():
+            raise RuntimeError(
+                'No se pudo leer la llave privada regenerada.'
+            )
+
+        # 7) El servidor no conserva claves privadas: solo la entregamos.
+        if ELIMINAR_PRIVADA_TRAS_ENTREGA:
+            _ssh_ejecutar(f"rm -f {ssh_dir}/id_rsa", cliente)
+
+        cliente.close()
+        cliente = None
+
+        # 8) Historial de la operación. Un fallo aquí no invalida las claves.
+        try:
+            registrar_historial(
+                id_solicitud=solicitud.id_solicitud,
+                estado_anterior=solicitud.estado,
+                estado_nuevo=solicitud.estado,
+                id_usuario=user_id,
+                observacion=f'Claves SSH regeneradas para {usuario_unix}'
+            )
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            registrar_error(
+                e,
+                contexto=f'regenerar_llaves: historial solicitud {id_solicitud}'
+            )
+
+        return jsonify({
+            'success': True,
+            'usuario': usuario_unix,
+            'llave_privada': llave_privada,
+            'backup_dir': backup_real,
+            'host_usado': host,
+            'puerto_usado': puerto,
+            'privada_eliminada_del_servidor': ELIMINAR_PRIVADA_TRAS_ENTREGA,
+            'mensaje': f'Claves SSH regeneradas para {usuario_unix}.'
+        })
+
+    except paramiko.AuthenticationException:
+        return jsonify({
+            'error': f'Fallo de autenticación con ARANDU ({host}:{puerto}). '
+                     'Verificá usuario/password.'
+        }), 401
+    except Exception as e:
+        registrar_error(
+            e,
+            contexto=f'regenerar_llaves: solicitud {id_solicitud}'
+        )
+        return jsonify({
+            'error': f'Error al regenerar llaves en ARANDU ({host}:{puerto}): {e}'
+        }), 500
+    finally:
+        if cliente is not None:
+            try:
+                cliente.close()
+            except Exception:
+                pass
 
 
 @app.route('/admin/generar-llaves/<int:id_solicitud>', methods=['POST'])

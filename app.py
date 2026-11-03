@@ -23,6 +23,7 @@ import select
 import struct
 from werkzeug.utils import secure_filename
 from markupsafe import escape
+from sqlalchemy.orm import selectinload
 from flask_socketio import SocketIO, emit
 import smtplib
 import traceback
@@ -191,6 +192,40 @@ class Usuario(db.Model):
         self.es_administrador = es_administrador
         self.foto_perfil = foto_perfil
 
+class Investigador(db.Model):
+    """Persona física que participa en proyectos de investigación.
+
+    Es independiente de ``Usuario``: un investigador puede existir sin
+    credenciales web. ``id_usuario`` es opcional y único (relación 1 a 1).
+    """
+    __tablename__ = 'investigadores'
+    id_investigador = db.Column(db.Integer, primary_key=True)
+    nombre_completo = db.Column(db.String(255), nullable=False)
+    correo_electronico = db.Column(db.String(255), unique=True, nullable=False)
+    institucion = db.Column(db.String(255))
+    id_usuario = db.Column(
+        db.Integer,
+        db.ForeignKey('usuarios.id_usuario', ondelete='SET NULL'),
+        unique=True,
+        nullable=True
+    )
+    unix_user = db.Column(db.String(64), unique=True, nullable=True)
+    creado = db.Column(db.DateTime, default=datetime.now)
+
+    usuario = db.relationship(
+        'Usuario',
+        backref=db.backref('investigador', uselist=False)
+    )
+
+    def __init__(self, nombre_completo, correo_electronico, institucion=None,
+                 id_usuario=None, unix_user=None):
+        self.nombre_completo = nombre_completo
+        self.correo_electronico = correo_electronico
+        self.institucion = institucion
+        self.id_usuario = id_usuario
+        self.unix_user = unix_user
+
+
 class Solicitud(db.Model):
     __tablename__ = 'solicitudes'
     id_solicitud = db.Column(db.Integer, primary_key=True)
@@ -282,8 +317,72 @@ class Proyecto(db.Model):
     acceso_nodos_fisicos = db.Column(db.Boolean, default=False)
     requiere_maquina_virtual = db.Column(db.Boolean, default=False)
     observaciones = db.Column(db.Text, nullable=True)
+    slurm_account = db.Column(db.String(100), unique=True, nullable=True)
+    slurm_qos = db.Column(db.String(100), nullable=True)
+    slurm_creado = db.Column(db.Boolean, default=False)
 
     solicitud_aprobada = db.relationship('SolicitudAprobada', backref=db.backref('proyecto', uselist=False))
+
+
+class ParticipacionProyecto(db.Model):
+    """Vincula investigadores con proyectos y define su acceso al clúster."""
+    __tablename__ = 'participacion_proyecto'
+    id_participacion = db.Column(db.Integer, primary_key=True)
+    id_proyecto = db.Column(
+        db.Integer,
+        db.ForeignKey('proyectos.id_proyecto', ondelete='CASCADE'),
+        nullable=False
+    )
+    id_investigador = db.Column(
+        db.Integer,
+        db.ForeignKey('investigadores.id_investigador', ondelete='CASCADE'),
+        nullable=False
+    )
+    rol_en_proyecto = db.Column(db.String(20), nullable=False, default='PRINCIPAL')
+    requiere_acceso_cluster = db.Column(db.Boolean, nullable=False, default=False)
+    estado_acceso = db.Column(db.String(20), nullable=False, default='PENDIENTE')
+    fecha_alta = db.Column(db.DateTime, default=datetime.now)
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            'id_proyecto', 'id_investigador',
+            name='uq_participacion_proyecto_investigador'
+        ),
+        db.CheckConstraint(
+            "rol_en_proyecto IN ('PRINCIPAL', 'AYUDANTE', 'CONSULTOR')",
+            name='ck_participacion_rol'
+        ),
+        db.CheckConstraint(
+            "estado_acceso IN ('ACTIVO', 'PENDIENTE', 'REVOCADO')",
+            name='ck_participacion_estado'
+        ),
+    )
+
+    proyecto = db.relationship(
+        'Proyecto',
+        backref=db.backref(
+            'participaciones',
+            cascade='all, delete-orphan',
+            order_by='ParticipacionProyecto.fecha_alta'
+        )
+    )
+    investigador = db.relationship(
+        'Investigador',
+        backref=db.backref(
+            'participaciones',
+            cascade='all, delete-orphan',
+            order_by='ParticipacionProyecto.fecha_alta'
+        )
+    )
+
+    def __init__(self, id_proyecto, id_investigador, rol_en_proyecto='PRINCIPAL',
+                 requiere_acceso_cluster=False, estado_acceso='PENDIENTE'):
+        self.id_proyecto = id_proyecto
+        self.id_investigador = id_investigador
+        self.rol_en_proyecto = rol_en_proyecto
+        self.requiere_acceso_cluster = requiere_acceso_cluster
+        self.estado_acceso = estado_acceso
+
 
 class Notificacion(db.Model):
     __tablename__ = 'notificaciones'
@@ -1213,6 +1312,68 @@ def unix_user_desde_nombre(nombre_apellido):
     return usuario
 
 
+ROLES_PROYECTO = ('PRINCIPAL', 'AYUDANTE', 'CONSULTOR')
+ESTADOS_ACCESO = ('ACTIVO', 'PENDIENTE', 'REVOCADO')
+
+
+def _normalizar_correo(correo):
+    return (correo or '').strip().lower()
+
+
+def _booleano_formulario(valor, defecto=False):
+    """Convierte valores HTML (on/1/true) en booleano de forma segura."""
+    if valor is None:
+        return defecto
+    return str(valor).strip().lower() in ('1', 'true', 'on', 'yes', 'si', 'sí')
+
+
+def _rol_desde_formulario(valor, defecto='PRINCIPAL'):
+    rol = (valor or '').strip().upper()
+    return rol if rol in ROLES_PROYECTO else defecto
+
+
+def _unix_user_unico(nombre, excluir_id=None):
+    """Genera un usuario Unix sin colisiones con investigadores existentes."""
+    base = (unix_user_desde_nombre(nombre) or 'investigador')[:56]
+    candidato = base
+    sufijo = 1
+    while True:
+        consulta = Investigador.query.filter_by(unix_user=candidato)
+        if excluir_id is not None:
+            consulta = consulta.filter(
+                Investigador.id_investigador != excluir_id
+            )
+        if consulta.first() is None:
+            return candidato
+        sufijo += 1
+        candidato = f'{base}{sufijo}'
+
+
+def _buscar_investigador_por_correo(correo):
+    correo = _normalizar_correo(correo)
+    if not correo:
+        return None
+    return Investigador.query.filter(
+        db.func.lower(Investigador.correo_electronico) == correo
+    ).first()
+
+
+def _datos_investigador_solicitud(solicitud):
+    """Extrae nombre, correo e institución del solicitante de forma estable."""
+    usuario = solicitud.usuario
+    nombre = (
+        solicitud.nombre_solicitante
+        or (usuario.nombre_apellido if usuario else '')
+        or ''
+    ).strip()
+    correo = _normalizar_correo(
+        solicitud.correo_solicitante
+        or (usuario.correo_electronico if usuario else '')
+    )
+    institucion = (solicitud.facultad or '').strip() or None
+    return nombre, correo, institucion
+
+
 @app.route('/solicitud/<int:id>/aceptar', methods=['POST'])
 def aceptar_solicitud(id):
     if 'user_id' not in session or not session.get('is_admin'):
@@ -1225,13 +1386,24 @@ def aceptar_solicitud(id):
         flash(f'La solicitud #{id} ya está ACEPTADA.', 'warning')
         return redirect(url_for('dashboard'))
 
-    nombre_investigador = solicitud.nombre_solicitante or (
-        solicitud.usuario.nombre_apellido if solicitud.usuario else ''
+    rol_solicitante = _rol_desde_formulario(request.form.get('rol_solicitante'))
+    requiere_acceso = _booleano_formulario(
+        request.form.get('requiere_acceso_cluster'),
+        defecto=False
     )
-    unix_user = unix_user_desde_nombre(nombre_investigador)
-    if not unix_user:
-        flash('No se pudo determinar el usuario Unix del solicitante.', 'danger')
+
+    nombre_investigador, correo_investigador, institucion = (
+        _datos_investigador_solicitud(solicitud)
+    )
+    if not correo_investigador:
+        flash(
+            'La solicitud no tiene correo de solicitante; no se puede registrar '
+            'al investigador.',
+            'danger'
+        )
         return redirect(url_for('dashboard'))
+    if not nombre_investigador:
+        nombre_investigador = correo_investigador.split('@')[0]
 
     slug_proyecto = _slug(solicitud.nombre_proyecto, max_len=20) or 'proyecto'
     account = f'prj{solicitud.id_solicitud}_{slug_proyecto}'[:30].strip('_')
@@ -1257,18 +1429,61 @@ def aceptar_solicitud(id):
         flash(f'Formato de MaxWall inválido: {maxwall}. Ejemplo válido: 07-00:00:00.', 'danger')
         return redirect(url_for('dashboard'))
 
-    # 1) Crear el usuario Unix en el HOST
-    ok, stdout, stderr = _slurm_crear_usuario_unix(unix_user)
-    if not ok:
-        detalle = (stderr or stdout or '').strip() or 'error desconocido'
-        flash(f'No se pudo crear el usuario Unix {unix_user}: {detalle}', 'danger')
-        return redirect(url_for('dashboard'))
-    usuario_creado_ahora = not any(
-        marca in f'{stdout}\n{stderr}'.lower()
-        for marca in ('ya existía', 'already exists')
-    )
+    # 0) Resolver el Investigador (persona física) antes de tocar Slurm.
+    investigador = _buscar_investigador_por_correo(correo_investigador)
+    if investigador is None and solicitud.id_usuario_solicitante:
+        investigador = Investigador.query.filter_by(
+            id_usuario=solicitud.id_usuario_solicitante
+        ).first()
 
-    # 2) Crear Account, QOS, asociación de QOS y límites en Slurm
+    unix_user = (investigador.unix_user if investigador else '') or ''
+    if requiere_acceso and not unix_user:
+        unix_user = _unix_user_unico(
+            nombre_investigador,
+            investigador.id_investigador if investigador else None
+        )
+
+    try:
+        if investigador is None:
+            investigador = Investigador(
+                nombre_completo=nombre_investigador,
+                correo_electronico=correo_investigador,
+                institucion=institucion,
+                id_usuario=solicitud.id_usuario_solicitante,
+                unix_user=unix_user or None
+            )
+            db.session.add(investigador)
+        else:
+            if not investigador.institucion and institucion:
+                investigador.institucion = institucion
+            if (investigador.id_usuario is None
+                    and solicitud.id_usuario_solicitante):
+                investigador.id_usuario = solicitud.id_usuario_solicitante
+            if requiere_acceso and not investigador.unix_user:
+                investigador.unix_user = unix_user
+        db.session.flush()
+    except Exception as e:
+        db.session.rollback()
+        registrar_error(e, contexto='solicitud/aceptar: registrar investigador')
+        flash(f'No se pudo registrar al investigador: {e}', 'danger')
+        return redirect(url_for('dashboard'))
+
+    usuario_creado_ahora = False
+
+    # 1) Crear el usuario Unix SOLO si el investigador requiere acceso.
+    if requiere_acceso:
+        ok, stdout, stderr = _slurm_crear_usuario_unix(unix_user)
+        if not ok:
+            db.session.rollback()
+            detalle = (stderr or stdout or '').strip() or 'error desconocido'
+            flash(f'No se pudo crear el usuario Unix {unix_user}: {detalle}', 'danger')
+            return redirect(url_for('dashboard'))
+        usuario_creado_ahora = not any(
+            marca in f'{stdout}\n{stderr}'.lower()
+            for marca in ('ya existía', 'already exists')
+        )
+
+    # 2) Crear el Account del proyecto (siempre, con o sin acceso técnico).
     ok, errores = _slurm_crear_account(
         account,
         solicitud.nombre_proyecto or account,
@@ -1279,8 +1494,9 @@ def aceptar_solicitud(id):
         maxwall
     )
     if not ok:
+        db.session.rollback()
         errores_rollback = _slurm_rollback(
-            account, qos, unix_user,
+            account, qos, unix_user if requiere_acceso else '',
             eliminar_usuario=usuario_creado_ahora
         )
         detalle = '; '.join(errores) or 'error desconocido'
@@ -1289,29 +1505,38 @@ def aceptar_solicitud(id):
         flash(f'Slurm rechazó la configuración del account {account}: {detalle}', 'danger')
         return redirect(url_for('dashboard'))
 
-    # 3) Asociar el usuario Unix al Account
-    ok, error = _slurm_asociar_usuario(unix_user, account)
-    if not ok:
-        errores_rollback = _slurm_rollback(
-            account, qos, unix_user,
-            eliminar_usuario=usuario_creado_ahora
-        )
-        detalle = error
-        if errores_rollback:
-            detalle += f' | Rollback incompleto: {"; ".join(errores_rollback)}'
-        flash(f'No se pudo asociar {unix_user} al account {account}: {detalle}', 'danger')
-        return redirect(url_for('dashboard'))
+    # 3) Asociar el usuario Unix al Account SOLO si requiere acceso.
+    if requiere_acceso:
+        ok, error = _slurm_asociar_usuario(unix_user, account)
+        if not ok:
+            db.session.rollback()
+            errores_rollback = _slurm_rollback(
+                account, qos, unix_user,
+                eliminar_usuario=usuario_creado_ahora
+            )
+            detalle = error
+            if errores_rollback:
+                detalle += f' | Rollback incompleto: {"; ".join(errores_rollback)}'
+            flash(f'No se pudo asociar {unix_user} al account {account}: {detalle}', 'danger')
+            return redirect(url_for('dashboard'))
 
-    # 4) Recién con Slurm OK se actualiza la BD de la aplicación
+    # 4) Recién con Slurm OK se confirma la aprobación en la BD.
     try:
         estado_anterior = solicitud.estado
+        acceso_nodos = requiere_acceso and _booleano_formulario(
+            request.form.get('acceso_nodos')
+        )
+        maquina_virtual = _booleano_formulario(
+            request.form.get('maquina_virtual')
+        )
+
         solicitud.estado = 'ACEPTADA'
-        solicitud.usuario_creado = True
-        solicitud.acceso_nodos = bool(request.form.get('acceso_nodos'))
-        solicitud.maquina_virtual = bool(request.form.get('maquina_virtual'))
+        solicitud.usuario_creado = requiere_acceso
+        solicitud.acceso_nodos = acceso_nodos
+        solicitud.maquina_virtual = maquina_virtual
         solicitud.detalles_mv = request.form.get('detalles_mv')
         solicitud.autorizado_por = request.form.get('autorizado_por') or session.get('user_name')
-        solicitud.slurm_unix_user = unix_user
+        solicitud.slurm_unix_user = unix_user if requiere_acceso else None
         solicitud.slurm_account = account
         solicitud.slurm_qos = qos
         solicitud.slurm_creado = True
@@ -1332,11 +1557,24 @@ def aceptar_solicitud(id):
             id_solicitud_aprobada=aprobacion.id_solicitud_aprobada,
             id_administrador_autorizante=session.get('user_id'),
             usuario_sistema_creado=f"usr_{solicitud.id_solicitud}",
-            acceso_nodos_fisicos=solicitud.acceso_nodos,
-            requiere_maquina_virtual=solicitud.maquina_virtual,
-            observaciones=solicitud.observaciones
+            acceso_nodos_fisicos=acceso_nodos,
+            requiere_maquina_virtual=maquina_virtual,
+            observaciones=solicitud.observaciones,
+            slurm_account=account,
+            slurm_qos=qos,
+            slurm_creado=True
         )
         db.session.add(nuevo_proyecto)
+        db.session.flush()
+
+        participacion = ParticipacionProyecto(
+            id_proyecto=nuevo_proyecto.id_proyecto,
+            id_investigador=investigador.id_investigador,
+            rol_en_proyecto=rol_solicitante,
+            requiere_acceso_cluster=requiere_acceso,
+            estado_acceso='ACTIVO' if requiere_acceso else 'PENDIENTE'
+        )
+        db.session.add(participacion)
 
         notif = Notificacion(
             id_usuario_destino=solicitud.id_usuario_solicitante,
@@ -1351,8 +1589,9 @@ def aceptar_solicitud(id):
             estado_nuevo='ACEPTADA',
             id_usuario=session.get('user_id'),
             observacion=(
-                f'Solicitud aprobada. Usuario Unix: {unix_user}; '
-                f'Account: {account}; QOS: {qos}'
+                f'Solicitud aprobada. Investigador: {nombre_investigador} '
+                f'({rol_solicitante}); Account: {account}; QOS: {qos}; '
+                f'Usuario Unix: {unix_user if requiere_acceso else "sin acceso"}'
             )
         )
 
@@ -1361,7 +1600,8 @@ def aceptar_solicitud(id):
         db.session.rollback()
         registrar_error(e, contexto='solicitud/aceptar: guardar aprobación en la BD')
         flash(
-            f'Slurm quedó configurado (usuario {unix_user}, account {account}, '
+            f'Slurm quedó configurado (usuario '
+            f'{unix_user if requiere_acceso else "—"}, account {account}, '
             f'qos {qos}) pero falló la actualización de la BD: {e}. '
             'Corregí la BD manualmente; no se eliminaron los recursos de Slurm.',
             'warning'
@@ -1373,14 +1613,23 @@ def aceptar_solicitud(id):
         destinatario = correo_destinatario_solicitud(solicitud)
         if destinatario:
             proyecto_html = escape(solicitud.nombre_proyecto or '')
-            usuario_html = escape(unix_user)
+            usuario_html = escape(unix_user or '—')
             account_html = escape(account)
             qos_html = escape(qos)
+            rol_html = escape(rol_solicitante)
+            acceso_html = (
+                'Acceso al clúster habilitado'
+                if requiere_acceso else 'Sin acceso técnico al clúster'
+            )
             cuerpo = f"""
             <html><body style="font-family:Arial,sans-serif;padding:20px;color:#1f2937">
                 <h2 style="color:#1a3668;">Solicitud ACEPTADA</h2>
                 <p>Tu proyecto <strong>{proyecto_html}</strong> ha sido aprobado.</p>
                 <table style="border-collapse:collapse;margin:12px 0">
+                    <tr>
+                        <td style="padding:4px 12px 4px 0;color:#6b7280;">Rol</td>
+                        <td><strong>{rol_html}</strong></td>
+                    </tr>
                     <tr>
                         <td style="padding:4px 12px 4px 0;color:#6b7280;">Usuario Unix</td>
                         <td><strong>{usuario_html}</strong></td>
@@ -1394,7 +1643,7 @@ def aceptar_solicitud(id):
                         <td><strong>{qos_html}</strong></td>
                     </tr>
                 </table>
-                <p>Ya puedes acceder a los recursos del clúster.</p>
+                <p>{acceso_html}</p>
             </body></html>
             """
             enviar_correo(
@@ -1405,11 +1654,20 @@ def aceptar_solicitud(id):
     except Exception as e:
         registrar_error(e, contexto='solicitud/aceptar: enviar correo de aprobación')
 
-    flash(
-        f'Solicitud #{id} aceptada. Usuario: {unix_user} | '
-        f'Account: {account} | QOS: {qos}',
-        'success'
-    )
+    if requiere_acceso:
+        flash(
+            f'Solicitud #{id} aceptada. Investigador: {nombre_investigador} '
+            f'({rol_solicitante}) | Usuario: {unix_user} | '
+            f'Account: {account} | QOS: {qos}',
+            'success'
+        )
+    else:
+        flash(
+            f'Solicitud #{id} aceptada. Investigador: {nombre_investigador} '
+            f'({rol_solicitante}) | Account: {account} | QOS: {qos} | '
+            'Sin acceso técnico al clúster',
+            'success'
+        )
     return redirect(url_for('dashboard'))
 
 
@@ -1449,10 +1707,26 @@ def borrar_slurm_solicitud(id_solicitud):
         solicitud.slurm_unix_user = None
         solicitud.slurm_creado = False
         solicitud.slurm_unix_user_creado = False
+
+        proyecto = (
+            Proyecto.query
+            .join(SolicitudAprobada)
+            .filter(SolicitudAprobada.id_solicitud_origen == solicitud.id_solicitud)
+            .first()
+        )
+        if proyecto is not None:
+            proyecto.slurm_account = None
+            proyecto.slurm_qos = None
+            proyecto.slurm_creado = False
+            for participacion in proyecto.participaciones:
+                if participacion.requiere_acceso_cluster:
+                    participacion.estado_acceso = 'REVOCADO'
+
         db.session.commit()
         flash(
             f'Recursos Slurm de la solicitud #{id_solicitud} eliminados '
-            f'(usuario {unix_user or "—"}, account {account or "—"}, qos {qos or "—"}).',
+            f'(usuario {unix_user or "—"}, account {account or "—"}, qos {qos or "—"}). '
+            'Las participaciones con acceso quedaron REVOCADAS.',
             'success'
         )
     except Exception as e:
@@ -1461,6 +1735,176 @@ def borrar_slurm_solicitud(id_solicitud):
         flash(f'Error al borrar los recursos Slurm: {e}', 'danger')
 
     return redirect(url_for('dashboard'))
+
+
+@app.route('/proyecto/<int:id_proyecto>/agregar_investigador', methods=['POST'])
+def agregar_investigador_proyecto(id_proyecto):
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    proyecto = Proyecto.query.get_or_404(id_proyecto)
+    account = (proyecto.slurm_account or '').strip()
+    if not account:
+        flash(
+            'El proyecto no tiene un Account de Slurm asociado. '
+            'Revisá la aprobación original.',
+            'danger'
+        )
+        return redirect(url_for('proyectos'))
+
+    nombre = (request.form.get('nombre_completo') or '').strip()
+    correo = _normalizar_correo(request.form.get('correo_electronico'))
+    institucion = (request.form.get('institucion') or '').strip() or None
+    rol = _rol_desde_formulario(request.form.get('rol_en_proyecto'))
+    requiere_acceso = _booleano_formulario(
+        request.form.get('requiere_acceso_cluster')
+    )
+
+    if not nombre or not correo:
+        flash('El nombre y el correo del investigador son obligatorios.', 'danger')
+        return redirect(url_for('proyectos'))
+    if len(nombre) > 255 or len(correo) > 255 or (institucion and len(institucion) > 255):
+        flash('Nombre, correo o institución exceden la longitud permitida.', 'danger')
+        return redirect(url_for('proyectos'))
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', correo):
+        flash(f'Correo electrónico inválido: {correo}', 'danger')
+        return redirect(url_for('proyectos'))
+
+    try:
+        usuario = Usuario.query.filter(
+            db.func.lower(Usuario.correo_electronico) == correo
+        ).first()
+
+        investigador = _buscar_investigador_por_correo(correo)
+        if investigador is None and usuario is not None:
+            # Si el Usuario web ya tiene un Investigador vinculado, se reutiliza.
+            investigador = Investigador.query.filter_by(
+                id_usuario=usuario.id_usuario
+            ).first()
+
+        if investigador is None:
+            investigador = Investigador(
+                nombre_completo=nombre,
+                correo_electronico=correo,
+                institucion=institucion,
+                id_usuario=usuario.id_usuario if usuario else None
+            )
+            db.session.add(investigador)
+            db.session.flush()
+        else:
+            if not investigador.institucion and institucion:
+                investigador.institucion = institucion
+            if investigador.id_usuario is None and usuario is not None:
+                investigador.id_usuario = usuario.id_usuario
+
+        duplicada = ParticipacionProyecto.query.filter_by(
+            id_proyecto=proyecto.id_proyecto,
+            id_investigador=investigador.id_investigador
+        ).first()
+        if duplicada is not None and duplicada.estado_acceso != 'PENDIENTE':
+            db.session.rollback()
+            flash(
+                f'{investigador.nombre_completo} ya participa en este proyecto '
+                f'con rol {duplicada.rol_en_proyecto} y acceso '
+                f'{duplicada.estado_acceso}.',
+                'warning'
+            )
+            return redirect(url_for('proyectos'))
+
+        unix_user = ''
+        if requiere_acceso:
+            unix_user = investigador.unix_user or _unix_user_unico(
+                nombre,
+                investigador.id_investigador
+            )
+            investigador.unix_user = unix_user
+
+        if duplicada is not None:
+            # Reintento de un acceso que quedó PENDIENTE por un fallo previo.
+            participacion = duplicada
+            participacion.rol_en_proyecto = rol
+            participacion.requiere_acceso_cluster = requiere_acceso
+        else:
+            participacion = ParticipacionProyecto(
+                id_proyecto=proyecto.id_proyecto,
+                id_investigador=investigador.id_investigador,
+                rol_en_proyecto=rol,
+                requiere_acceso_cluster=requiere_acceso,
+                estado_acceso='PENDIENTE'
+            )
+            db.session.add(participacion)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        registrar_error(
+            e,
+            contexto='proyecto/agregar_investigador: guardar participación'
+        )
+        flash(f'No se pudo agregar al investigador: {e}', 'danger')
+        return redirect(url_for('proyectos'))
+
+    if not requiere_acceso:
+        flash(
+            f'{investigador.nombre_completo} agregado al proyecto como {rol} '
+            'sin acceso técnico al clúster.',
+            'success'
+        )
+        return redirect(url_for('proyectos'))
+
+    # A partir de aquí la participación ya está persistida como PENDIENTE.
+    # Si Slurm falla, queda constancia y el administrador puede reintentar.
+    usuario_creado_ahora = False
+    try:
+        ok, stdout, stderr = _slurm_crear_usuario_unix(unix_user)
+        if not ok:
+            detalle = (stderr or stdout or '').strip() or 'error desconocido'
+            flash(
+                f'{investigador.nombre_completo} quedó registrado en el '
+                f'proyecto como {rol}, pero no se pudo crear el usuario Unix '
+                f'{unix_user}: {detalle}. El acceso quedó PENDIENTE.',
+                'warning'
+            )
+            return redirect(url_for('proyectos'))
+
+        usuario_creado_ahora = not any(
+            marca in f'{stdout}\n{stderr}'.lower()
+            for marca in ('ya existía', 'already exists')
+        )
+
+        ok, error = _slurm_asociar_usuario(unix_user, account)
+        if not ok:
+            if usuario_creado_ahora:
+                _slurm_rollback('', '', unix_user, eliminar_usuario=True)
+            flash(
+                f'{investigador.nombre_completo} quedó registrado en el '
+                f'proyecto como {rol}, pero no se pudo asociar {unix_user} '
+                f'al account {account}: {error}. El acceso quedó PENDIENTE.',
+                'warning'
+            )
+            return redirect(url_for('proyectos'))
+
+        participacion.estado_acceso = 'ACTIVO'
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        registrar_error(
+            e,
+            contexto='proyecto/agregar_investigador: configurar acceso Slurm'
+        )
+        flash(
+            f'{investigador.nombre_completo} quedó registrado con acceso '
+            f'PENDIENTE. Error al configurar Slurm: {e}',
+            'warning'
+        )
+        return redirect(url_for('proyectos'))
+
+    flash(
+        f'{investigador.nombre_completo} agregado como {rol} con acceso '
+        f'ACTIVO (usuario Unix {unix_user}, account {account}).',
+        'success'
+    )
+    return redirect(url_for('proyectos'))
 
 
 @app.route('/solicitud/<int:id>/rechazar')
@@ -2061,24 +2505,82 @@ def proyectos():
     real_by_account = {a['account']: a for a in real_accounts}
     tot_cpu_h = sum(u['cpu_h'] for u in real_users) or 1
 
-    proyectos_reales = db.session.query(Proyecto).join(SolicitudAprobada).join(Solicitud).all()
+    proyectos_reales = (
+        db.session.query(Proyecto)
+        .options(
+            selectinload(Proyecto.participaciones)
+            .selectinload(ParticipacionProyecto.investigador)
+        )
+        .join(SolicitudAprobada)
+        .join(Solicitud)
+        .all()
+    )
 
     db_proyectos = []
     for p in proyectos_reales:
         s = p.solicitud_aprobada.solicitud
 
-        if not is_admin and s.id_usuario_solicitante != user_id:
-            continue
+        if not is_admin:
+            es_solicitante = s.id_usuario_solicitante == user_id
+            es_participante = any(
+                part.investigador is not None
+                and part.investigador.id_usuario == user_id
+                for part in p.participaciones
+            )
+            if not (es_solicitante or es_participante):
+                continue
 
         estado_mostrar = 'Activo'
         if s.fecha_finalizacion_estimada and s.fecha_finalizacion_estimada < datetime.now().date():
             estado_mostrar = 'Finalizado'
 
-        investigador = s.nombre_solicitante or (s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido")
-        email = s.correo_solicitante or (s.usuario.correo_electronico if s.usuario else '') or ''
-        username = email.split('@')[0].strip().lower()
+        participaciones = []
+        principal = None
+        primer_investigador = None
+        for part in p.participaciones:
+            inv = part.investigador
+            if inv is None:
+                continue
+            if primer_investigador is None:
+                primer_investigador = inv
+            if part.rol_en_proyecto == 'PRINCIPAL' and principal is None:
+                principal = inv
+            participaciones.append({
+                'id_investigador': inv.id_investigador,
+                'nombre': inv.nombre_completo,
+                'correo': inv.correo_electronico,
+                'institucion': inv.institucion or '',
+                'rol': part.rol_en_proyecto,
+                'requiere_acceso': bool(part.requiere_acceso_cluster),
+                'estado_acceso': part.estado_acceso,
+                'unix_user': inv.unix_user or '',
+                'fecha_alta': part.fecha_alta.strftime('%Y-%m-%d') if part.fecha_alta else '',
+            })
+        if principal is None and primer_investigador is not None:
+            principal = primer_investigador
 
-        acct = account_de_investigador(investigador)
+        if principal is not None:
+            investigador = principal.nombre_completo
+            email = principal.correo_electronico or ''
+            username = (
+                principal.unix_user
+                or s.slurm_unix_user
+                or email.split('@')[0].strip().lower()
+            )
+        else:
+            investigador = s.nombre_solicitante or (
+                s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido"
+            )
+            email = s.correo_solicitante or (
+                s.usuario.correo_electronico if s.usuario else ''
+            ) or ''
+            username = s.slurm_unix_user or email.split('@')[0].strip().lower()
+
+        acct = (
+            p.slurm_account
+            or s.slurm_account
+            or account_de_investigador(investigador)
+        )
 
         ra = real_by_account.get(acct)
         ru = real_by_user.get(username)
@@ -2112,9 +2614,11 @@ def proyectos():
 
         db_proyectos.append({
             'id': s.id_solicitud,
+            'id_proyecto': p.id_proyecto,
             'nombre': s.nombre_proyecto,
             'investigador': investigador,
             'acct': acct,
+            'slurm_account': p.slurm_account or '',
             'unix_user': username,
             'job': job_de_proyecto(s.nombre_proyecto),
             'origen_consumo': fuente,
@@ -2122,10 +2626,20 @@ def proyectos():
             'estado': estado_mostrar,
             'fecha_fin': s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else 'N/A',
             'real': real,
+            'participaciones': participaciones,
+            'num_investigadores': len(participaciones),
+            'con_acceso': sum(
+                1 for x in participaciones
+                if x['requiere_acceso'] and x['estado_acceso'] == 'ACTIVO'
+            ),
         })
 
     mis_accts = {p['acct'] for p in db_proyectos}
     mis_users = {p['unix_user'].lower() for p in db_proyectos if p.get('unix_user')}
+    for p in db_proyectos:
+        for part in p.get('participaciones', []):
+            if part.get('unix_user'):
+                mis_users.add(part['unix_user'].lower())
 
     mis_kpis = {
         'cpu_h': sum(p['real']['cpu_h'] for p in db_proyectos),
@@ -3082,6 +3596,11 @@ def run_migrations():
                         ('slurm_creado', 'BOOLEAN DEFAULT 0'),
                         ('slurm_unix_user_creado', 'BOOLEAN DEFAULT 0'),
                     ),
+                    'proyectos': (
+                        ('slurm_account', 'VARCHAR(100)'),
+                        ('slurm_qos', 'VARCHAR(100)'),
+                        ('slurm_creado', 'BOOLEAN DEFAULT 0'),
+                    ),
                 }
                 for tabla, columnas in columnas_sqlite.items():
                     existentes = {
@@ -3094,6 +3613,10 @@ def run_migrations():
                             db.session.execute(db.text(
                                 f'ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}'
                             ))
+                db.session.execute(db.text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "ix_proyectos_slurm_account ON proyectos (slurm_account)"
+                ))
                 db.session.commit()
                 return
 
@@ -3171,6 +3694,79 @@ def run_migrations():
             db.session.execute(db.text(
                 "ALTER TABLE solicitudes "
                 "ADD COLUMN IF NOT EXISTS slurm_unix_user_creado BOOLEAN DEFAULT false"
+            ))
+
+            # ── Investigadores y participación en proyectos ─────────────
+            db.session.execute(db.text(
+                "ALTER TABLE proyectos "
+                "ADD COLUMN IF NOT EXISTS slurm_account VARCHAR(100)"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE proyectos "
+                "ADD COLUMN IF NOT EXISTS slurm_qos VARCHAR(100)"
+            ))
+            db.session.execute(db.text(
+                "ALTER TABLE proyectos "
+                "ADD COLUMN IF NOT EXISTS slurm_creado BOOLEAN DEFAULT false"
+            ))
+
+            db.session.execute(db.text("""
+                CREATE TABLE IF NOT EXISTS investigadores (
+                    id_investigador SERIAL PRIMARY KEY,
+                    nombre_completo CHARACTER VARYING(255) NOT NULL,
+                    correo_electronico CHARACTER VARYING(255) NOT NULL UNIQUE,
+                    institucion CHARACTER VARYING(255),
+                    id_usuario INTEGER UNIQUE
+                        REFERENCES usuarios(id_usuario) ON DELETE SET NULL,
+                    unix_user CHARACTER VARYING(64) UNIQUE,
+                    creado TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_investigadores_correo "
+                "ON investigadores (lower(correo_electronico))"
+            ))
+
+            db.session.execute(db.text("""
+                CREATE TABLE IF NOT EXISTS participacion_proyecto (
+                    id_participacion SERIAL PRIMARY KEY,
+                    id_proyecto INTEGER NOT NULL
+                        REFERENCES proyectos(id_proyecto) ON DELETE CASCADE,
+                    id_investigador INTEGER NOT NULL
+                        REFERENCES investigadores(id_investigador) ON DELETE CASCADE,
+                    rol_en_proyecto CHARACTER VARYING(20) NOT NULL DEFAULT 'PRINCIPAL',
+                    requiere_acceso_cluster BOOLEAN NOT NULL DEFAULT false,
+                    estado_acceso CHARACTER VARYING(20) NOT NULL DEFAULT 'PENDIENTE',
+                    fecha_alta TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT uq_participacion_proyecto_investigador
+                        UNIQUE (id_proyecto, id_investigador)
+                )
+            """))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_participacion_proyecto "
+                "ON participacion_proyecto (id_proyecto)"
+            ))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_participacion_investigador "
+                "ON participacion_proyecto (id_investigador)"
+            ))
+
+            # Compatibilidad: aprobaciones previas guardaban el account solo
+            # en la solicitud. Se replica al proyecto sin sobreescribir datos.
+            db.session.execute(db.text("""
+                UPDATE proyectos p
+                   SET slurm_account = s.slurm_account,
+                       slurm_qos = COALESCE(p.slurm_qos, s.slurm_qos)
+                  FROM solicitudes_aprobadas sa
+                  JOIN solicitudes s
+                    ON s.id_solicitud = sa.id_solicitud_origen
+                 WHERE p.id_solicitud_aprobada = sa.id_solicitud_aprobada
+                   AND p.slurm_account IS NULL
+                   AND s.slurm_account IS NOT NULL
+            """))
+            db.session.execute(db.text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_proyectos_slurm_account "
+                "ON proyectos (slurm_account)"
             ))
 
             db.session.execute(db.text("""

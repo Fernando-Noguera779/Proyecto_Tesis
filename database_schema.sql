@@ -17,6 +17,20 @@ CREATE TABLE IF NOT EXISTS usuarios (
     foto_perfil CHARACTER VARYING(255)
 );
 
+-- --- Tabla: investigadores (persona física, sin credenciales web) ---
+CREATE TABLE IF NOT EXISTS investigadores (
+    id_investigador SERIAL PRIMARY KEY,
+    nombre_completo CHARACTER VARYING(255) NOT NULL,
+    correo_electronico CHARACTER VARYING(255) NOT NULL UNIQUE,
+    institucion CHARACTER VARYING(255),
+    id_usuario INTEGER UNIQUE REFERENCES usuarios(id_usuario) ON DELETE SET NULL,
+    unix_user CHARACTER VARYING(64) UNIQUE,
+    creado TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS ix_investigadores_correo
+    ON investigadores (lower(correo_electronico));
+
 -- --- Tabla: historial_solicitudes ---
 CREATE TABLE IF NOT EXISTS historial_solicitudes (
     id_historial SERIAL PRIMARY KEY,
@@ -45,8 +59,33 @@ CREATE TABLE IF NOT EXISTS proyectos (
     usuario_sistema_creado CHARACTER VARYING(100),
     acceso_nodos_fisicos BOOLEAN DEFAULT false,
     requiere_maquina_virtual BOOLEAN DEFAULT false,
-    observaciones TEXT
+    observaciones TEXT,
+    slurm_account CHARACTER VARYING(100) UNIQUE,
+    slurm_qos CHARACTER VARYING(100),
+    slurm_creado BOOLEAN DEFAULT false
 );
+
+-- --- Tabla: participacion_proyecto (Investigador ↔ Proyecto) ---
+CREATE TABLE IF NOT EXISTS participacion_proyecto (
+    id_participacion SERIAL PRIMARY KEY,
+    id_proyecto INTEGER NOT NULL REFERENCES proyectos(id_proyecto) ON DELETE CASCADE,
+    id_investigador INTEGER NOT NULL REFERENCES investigadores(id_investigador) ON DELETE CASCADE,
+    rol_en_proyecto CHARACTER VARYING(20) NOT NULL DEFAULT 'PRINCIPAL',
+    requiere_acceso_cluster BOOLEAN NOT NULL DEFAULT false,
+    estado_acceso CHARACTER VARYING(20) NOT NULL DEFAULT 'PENDIENTE',
+    fecha_alta TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_participacion_proyecto_investigador
+        UNIQUE (id_proyecto, id_investigador),
+    CONSTRAINT ck_participacion_rol
+        CHECK (rol_en_proyecto IN ('PRINCIPAL', 'AYUDANTE', 'CONSULTOR')),
+    CONSTRAINT ck_participacion_estado
+        CHECK (estado_acceso IN ('ACTIVO', 'PENDIENTE', 'REVOCADO'))
+);
+
+CREATE INDEX IF NOT EXISTS ix_participacion_proyecto
+    ON participacion_proyecto (id_proyecto);
+CREATE INDEX IF NOT EXISTS ix_participacion_investigador
+    ON participacion_proyecto (id_investigador);
 
 -- --- Tabla: recursos ---
 CREATE TABLE IF NOT EXISTS recursos (

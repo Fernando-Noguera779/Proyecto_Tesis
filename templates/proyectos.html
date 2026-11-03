@@ -228,6 +228,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         <tr>
                             <th class="ps-4">Account (Proyecto)</th>
                             <th>Association</th>
+                            <th>Investigadores</th>
                             <th>QOS · Limites TRES</th>
                             <th>FairShare</th>
                             <th>Consumo real <span class="text-muted fw-normal">(CPU-h · GPU-h)</span></th>
@@ -263,6 +264,32 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                                         <span class="text-muted text-xs">usuario → {{ acct }}</span>
                                     </div>
                                 </div>
+                            </td>
+                            <td style="min-width:220px;">
+                                {% if p.participaciones %}
+                                <div class="d-flex flex-column gap-1">
+                                    {% for part in p.participaciones[:3] %}
+                                    <div class="d-flex align-items-center gap-1 flex-wrap">
+                                        <span class="badge {% if part.rol == 'PRINCIPAL' %}bg-primary{% elif part.rol == 'AYUDANTE' %}bg-info{% else %}bg-secondary{% endif %} bg-opacity-10 {% if part.rol == 'PRINCIPAL' %}text-primary{% elif part.rol == 'AYUDANTE' %}text-info-emphasis{% else %}text-secondary{% endif %}">
+                                            {{ part.rol }}
+                                        </span>
+                                        <span class="small">{{ part.nombre }}</span>
+                                        {% if part.requiere_acceso %}
+                                        <span class="badge {% if part.estado_acceso == 'ACTIVO' %}bg-success{% elif part.estado_acceso == 'PENDIENTE' %}bg-warning{% else %}bg-danger{% endif %} bg-opacity-10 {% if part.estado_acceso == 'ACTIVO' %}text-success-emphasis{% elif part.estado_acceso == 'PENDIENTE' %}text-warning-emphasis{% else %}text-danger-emphasis{% endif %}">
+                                            {{ part.estado_acceso }}
+                                        </span>
+                                        {% else %}
+                                        <span class="badge bg-secondary bg-opacity-10 text-secondary">sin acceso</span>
+                                        {% endif %}
+                                    </div>
+                                    {% endfor %}
+                                    {% if p.participaciones|length > 3 %}
+                                    <span class="text-muted text-xs">+{{ p.participaciones|length - 3 }} investigador(es) más</span>
+                                    {% endif %}
+                                </div>
+                                {% else %}
+                                <span class="text-muted text-xs"><i class="fas fa-circle-info me-1"></i>Sin investigadores registrados (proyecto legacy)</span>
+                                {% endif %}
                             </td>
                             <td>
                                 <div class="d-flex flex-column gap-1">
@@ -323,15 +350,24 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                                 <span class="text-muted"><i class="far fa-calendar-alt me-1"></i> {{ p.fecha_fin }}</span>
                             </td>
                             <td class="text-end pe-4">
-                                <button class="btn btn-outline-primary btn-sm border-0 bg-primary bg-opacity-10"
-                                    data-bs-toggle="modal" data-bs-target="#modalAcct{{ p.id }}"
-                                    title="Ver Detalles del Account">
-                                    <i class="fas fa-eye"></i>
-                                </button>
+                                <div class="d-inline-flex gap-1">
+                                    <button class="btn btn-outline-primary btn-sm border-0 bg-primary bg-opacity-10"
+                                        data-bs-toggle="modal" data-bs-target="#modalAcct{{ p.id }}"
+                                        title="Ver Detalles del Account">
+                                        <i class="fas fa-eye"></i>
+                                    </button>
+                                    {% if is_admin %}
+                                    <button class="btn btn-outline-success btn-sm border-0 bg-success bg-opacity-10"
+                                        data-bs-toggle="modal" data-bs-target="#modalAddInv{{ p.id }}"
+                                        title="Agregar Investigador">
+                                        <i class="fas fa-user-plus"></i>
+                                    </button>
+                                    {% endif %}
+                                </div>
                             </td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="9" class="text-center text-muted py-4">No hay proyectos aprobados como accounts.</td></tr>
+                        <tr><td colspan="10" class="text-center text-muted py-4">No hay proyectos aprobados como accounts.</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>
@@ -561,6 +597,62 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         </div>
 
                         <hr class="opacity-25 my-3">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <p class="small fw-bold text-uppercase mb-0" style="letter-spacing:0.08em;color:#94a3b8">
+                                <i class="fas fa-users me-1"></i>Investigadores del proyecto
+                            </p>
+                            <span class="badge bg-primary bg-opacity-10 text-primary">{{ p.num_investigadores }} · {{ p.con_acceso }} con acceso</span>
+                        </div>
+                        {% if p.participaciones %}
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead>
+                                    <tr class="text-muted small">
+                                        <th>Investigador</th>
+                                        <th>Rol</th>
+                                        <th>Acceso al clúster</th>
+                                        <th>Usuario Unix</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for part in p.participaciones %}
+                                    <tr>
+                                        <td>
+                                            <div class="d-flex flex-column">
+                                                <span class="fw-semibold">{{ part.nombre }}</span>
+                                                <span class="text-muted text-xs">{{ part.correo }}{% if part.institucion %} · {{ part.institucion }}{% endif %}</span>
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <span class="badge {% if part.rol == 'PRINCIPAL' %}bg-primary{% elif part.rol == 'AYUDANTE' %}bg-info{% else %}bg-secondary{% endif %} bg-opacity-10 {% if part.rol == 'PRINCIPAL' %}text-primary{% elif part.rol == 'AYUDANTE' %}text-info-emphasis{% else %}text-secondary{% endif %}">
+                                                {{ part.rol }}
+                                            </span>
+                                        </td>
+                                        <td>
+                                            {% if part.requiere_acceso %}
+                                            <span class="badge {% if part.estado_acceso == 'ACTIVO' %}bg-success{% elif part.estado_acceso == 'PENDIENTE' %}bg-warning{% else %}bg-danger{% endif %} bg-opacity-10 {% if part.estado_acceso == 'ACTIVO' %}text-success-emphasis{% elif part.estado_acceso == 'PENDIENTE' %}text-warning-emphasis{% else %}text-danger-emphasis{% endif %}">
+                                                {{ part.estado_acceso }}
+                                            </span>
+                                            {% else %}
+                                            <span class="badge bg-secondary bg-opacity-10 text-secondary">No requiere</span>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            {% if part.unix_user %}<code>{{ part.unix_user }}</code>{% else %}<span class="text-muted">—</span>{% endif %}
+                                        </td>
+                                    </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                        {% else %}
+                        <p class="text-muted small mb-0">
+                            Este proyecto fue aprobado antes de la separación Investigador/Usuario.
+                            Agregá investigadores con el botón <i class="fas fa-user-plus"></i>.
+                        </p>
+                        {% endif %}
+
+                        <hr class="opacity-25 my-3">
                         <p class="small fw-bold text-uppercase mb-2" style="letter-spacing:0.08em;color:#94a3b8">
                             <i class="fas fa-chart-bar me-1"></i>Consumo real (Slurm Accounting)
                         </p>
@@ -615,7 +707,7 @@ sacctmgr modify account proyecto_arasy set qos=qos_arasy fairshare=50
                         <pre class="ac-code">sacctmgr add account {{ acct }} Description="{{ p.nombre }}"
 sacctmgr add qos {{ qos }} set GrpTRES=cpu={{ cpu_lim }}{% if es_gpu %},gres/gpu={{ gpu_lim }}{% endif %} MaxWall={{ maxwall }}
 sacctmgr modify account {{ acct }} set qos={{ qos }} fairshare={{ share }}
-sacctmgr add user {{ p.investigador|lower|replace(' ', '_') }} Account={{ acct }}
+sacctmgr add user {{ p.unix_user }} Account={{ acct }}
 
 # Enviar trabajo contra este proyecto:
 sbatch --account={{ acct }} --qos={{ qos }} trabajo.sh
@@ -625,6 +717,77 @@ sreport cluster AccountUtilizationByUser Account={{ acct }} Start=2026-01-01 End
                 </div>
             </div>
         </div>
+
+        {% if is_admin %}
+        <!-- ── Modal: agregar investigador al proyecto ───────────── -->
+        <div class="modal fade" id="modalAddInv{{ p.id }}" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content glass-card border-0 premium">
+                    <div class="modal-header border-0 pb-0">
+                        <div>
+                            <p class="small fw-bold text-primary text-uppercase mb-0" style="letter-spacing:0.08em">Participación</p>
+                            <h5 class="fw-bold mb-0 mt-1"><i class="fas fa-user-plus me-2" style="color:#10b981"></i>Agregar Investigador</h5>
+                            <p class="text-muted small mb-0">{{ p.nombre }} · <code>{{ acct }}</code></p>
+                        </div>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                    </div>
+                    <form action="{{ url_for('agregar_investigador_proyecto', id_proyecto=p.id_proyecto) }}" method="POST">
+                        <div class="modal-body p-4">
+                            {% if not p.slurm_account %}
+                            <div class="alert alert-warning py-2 px-3 small">
+                                <i class="fas fa-triangle-exclamation me-1"></i>
+                                Este proyecto no tiene un <code>slurm_account</code> registrado. No se puede otorgar acceso técnico.
+                            </div>
+                            {% endif %}
+                            <div class="mb-3">
+                                <label class="form-label small fw-bold" for="inv_nombre{{ p.id }}">Nombre completo</label>
+                                <input type="text" class="form-control form-control-premium" id="inv_nombre{{ p.id }}"
+                                    name="nombre_completo" maxlength="255" required
+                                    placeholder="Ej: Ana María López">
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label small fw-bold" for="inv_correo{{ p.id }}">Correo electrónico</label>
+                                <input type="email" class="form-control form-control-premium" id="inv_correo{{ p.id }}"
+                                    name="correo_electronico" maxlength="255" required
+                                    placeholder="investigador@fpuna.edu.py">
+                                <div class="form-text">Si el correo ya tiene Usuario web, se vincula automáticamente.</div>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label small fw-bold" for="inv_inst{{ p.id }}">Institución</label>
+                                <input type="text" class="form-control form-control-premium" id="inv_inst{{ p.id }}"
+                                    name="institucion" maxlength="255" placeholder="FPUNA / NIDTEC">
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label small fw-bold" for="inv_rol{{ p.id }}">Rol en el proyecto</label>
+                                <select class="form-select form-control-premium" id="inv_rol{{ p.id }}" name="rol_en_proyecto">
+                                    <option value="PRINCIPAL">Principal</option>
+                                    <option value="AYUDANTE">Ayudante</option>
+                                    <option value="CONSULTOR">Consultor</option>
+                                </select>
+                            </div>
+                            <div class="form-check form-switch mb-2">
+                                <input class="form-check-input" type="checkbox" name="requiere_acceso_cluster"
+                                    id="inv_acceso{{ p.id }}" checked>
+                                <label class="form-check-label small fw-bold" for="inv_acceso{{ p.id }}">
+                                    <i class="fas fa-server me-1 text-primary"></i> Requiere acceso al clúster (usuario Unix + Account)
+                                </label>
+                            </div>
+                            <p class="text-muted text-xs mb-0">
+                                Si el investigador ya tiene un usuario Unix, se reutiliza. Si no, se crea
+                                automáticamente y se asocia al Account <code>{{ acct }}</code>.
+                            </p>
+                        </div>
+                        <div class="modal-footer border-0 px-4 pb-4 pt-0 gap-2">
+                            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+                            <button type="submit" class="btn btn-success px-4" {% if not p.slurm_account %}disabled{% endif %}>
+                                <i class="fas fa-user-plus me-1"></i>Agregar al Proyecto
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+        {% endif %}
         {% endfor %}
     </main>
 

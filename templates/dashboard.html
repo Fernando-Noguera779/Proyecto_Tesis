@@ -414,11 +414,31 @@
                             </div>
                         </div>
 
-                        <div class="form-check form-switch mb-3">
-                            <input class="form-check-input" type="checkbox" id="uc{{ s.id_solicitud }}" checked disabled>
-                            <label class="form-check-label small fw-bold" for="uc{{ s.id_solicitud }}">
-                                <i class="fas fa-user-plus me-1 text-info"></i> El usuario Unix se crea automáticamente
-                            </label>
+                        <div class="row g-2 mb-3">
+                            <div class="col-12 col-sm-6">
+                                <label class="form-label small fw-bold" for="rol{{ s.id_solicitud }}">Rol del solicitante</label>
+                                <select class="form-select form-control-premium" name="rol_solicitante"
+                                    id="rol{{ s.id_solicitud }}">
+                                    <option value="PRINCIPAL" selected>Principal</option>
+                                    <option value="AYUDANTE">Ayudante</option>
+                                    <option value="CONSULTOR">Consultor</option>
+                                </select>
+                            </div>
+                            <div class="col-12 col-sm-6">
+                                <label class="form-label small fw-bold d-block">Acceso técnico</label>
+                                <div class="form-check form-switch mt-2">
+                                    <input class="form-check-input" type="checkbox" name="requiere_acceso_cluster"
+                                        id="acceso_cluster{{ s.id_solicitud }}" checked>
+                                    <label class="form-check-label small fw-bold" for="acceso_cluster{{ s.id_solicitud }}">
+                                        <i class="fas fa-user-plus me-1 text-info"></i> Crear usuario Unix y asociarlo al Account
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="alert alert-info py-2 px-3 small mb-3">
+                            <i class="fas fa-circle-info me-1"></i>
+                            Si el solicitante no requiere acceso técnico, el proyecto y su Account se crean igualmente,
+                            pero no se crea usuario Unix ni se asocia al clúster.
                         </div>
 
                         <div class="form-check form-switch mb-3">

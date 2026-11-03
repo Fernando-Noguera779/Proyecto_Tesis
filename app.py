@@ -1166,10 +1166,11 @@ def _slurm_comando_remoto(comando, timeout=25):
 
 
 def _slurm_gpu_de_gres(valor):
-    """Extrae la cantidad de GPUs de ``AllocGRES``.
+    """Extrae la cantidad de GPUs de un campo GRES/TRES de Slurm.
 
-    Formatos vistos en Slurm: ``gpu:1``, ``gpu:tesla:2``, ``gres/gpu=1`` y
-    listas separadas por coma. Se ignoran valores vacíos/N/A.
+    Se mantiene por compatibilidad; la consulta en vivo ya usa ``AllocTRES``.
+    Formatos vistos: ``gpu:1``, ``gpu:tesla:2``, ``gres/gpu=1`` y listas
+    separadas por coma. Se ignoran valores vacíos/N/A.
     """
     total = 0
     for trozo in (valor or '').split(','):
@@ -1184,9 +1185,14 @@ def _slurm_gpu_de_gres(valor):
     return total
 
 
-def _slurm_elapsed_horas(valor):
-    """Convierte ``[D-]HH:MM:SS`` (o ``MM:SS``) a horas decimales."""
-    valor = (valor or '').strip()
+def _parse_elapsed_slurm(elapsed_str):
+    """Convierte el campo ``Elapsed`` de sacct a horas decimales.
+
+    Acepta los formatos que devuelve Slurm: ``DD-HH:MM:SS``, ``HH:MM:SS``
+    y ``MM:SS``. Devuelve ``0.0`` ante valores vacíos o no numéricos
+    (``INVALID``, ``UNKNOWN``, ``N/A``, ``NONE``).
+    """
+    valor = (elapsed_str or '').strip()
     if not valor or valor.upper() in ('INVALID', 'UNKNOWN', 'N/A', 'NONE'):
         return 0.0
 
@@ -1215,6 +1221,11 @@ def _slurm_elapsed_horas(valor):
     return dias * 24.0 + horas + minutos / 60.0 + segundos / 3600.0
 
 
+def _slurm_elapsed_horas(valor):
+    """Alias histórico de :func:`_parse_elapsed_slurm`."""
+    return _parse_elapsed_slurm(valor)
+
+
 def _slurm_entero(valor, defecto=0):
     try:
         return int(str(valor).strip())
@@ -1228,10 +1239,15 @@ def _slurm_jobs_en_vivo(dias=90):
     Una única llamada evita N conexiones SSH (una por proyecto). Devuelve
     una lista de dicts con el mismo contrato que ``slurm_data.job_queue``
     más ``_elapsed_h`` y ``gpu_num`` para calcular consumo.
+
+    Nota: en Slurm 26.x ``AllocGRES`` fue eliminado y ``sacct`` aborta con
+    "AllocGRES has been removed, please use AllocTRES". Por eso se consulta
+    ``AllocTRES`` (p. ej. ``billing=1,cpu=2,gres/gpu=1,mem=4G``) y la GPU
+    se extrae de ahí con el patrón ``gres/gpu=N``.
     """
     fecha_inicio = (datetime.now() - timedelta(days=max(1, int(dias)))).strftime('%Y-%m-%d')
     formato = ('JobID,JobName,User,Account,Partition,State,AllocCPUS,'
-               'AllocGRES,NodeList,Start,Elapsed')
+               'AllocTRES,NodeList,Start,Elapsed')
     comando = (
         f'sacct -a --starttime={fecha_inicio} --format={formato} '
         '--noheader --parsable2'
@@ -1263,24 +1279,41 @@ def _slurm_jobs_en_vivo(dias=90):
             continue
 
         account = campos[3].strip() if campos[3].strip() not in ('', 'NULL') else 'default'
-        gpu_num = _slurm_gpu_de_gres(campos[7])
+        # AllocTRES reemplaza a AllocGRES desde Slurm 26.05. El regex acepta
+        # tanto "gres/gpu=2" como "gres/gpu:tesla=2".
+        alloc_tres = campos[7].strip()
+        gpu_num = sum(
+            int(n) for n in re.findall(r'gres/gpu(?::[^=,]+)?=(\d+)', alloc_tres)
+        )
+        if not gpu_num:
+            # Compatibilidad con formatos viejos de GRES (p. ej. "gpu:1").
+            gpu_num = _slurm_gpu_de_gres(alloc_tres)
         elapsed = campos[10].strip()
+        cpus = _slurm_entero(campos[6], 0)
+        usuario = campos[2].strip() or '—'
+        nodo = campos[8].strip() or '—'
 
         jobs.append({
             'jobid': jobid,
             'name': campos[1].strip() or '(sin nombre)',
-            'user': campos[2].strip() or '—',
+            'user': usuario,
+            'username': usuario,          # alias compatible
             'account': account,
             'partition': campos[4].strip() or '—',
             'state': campos[5].strip() or 'UNKNOWN',
-            'cpus': _slurm_entero(campos[6], 0),
+            'cpus': cpus,
+            'ncpus': cpus,                # alias compatible
             'gpu': gpu_num,
             'gpu_num': gpu_num,
-            'node': campos[8].strip() or '—',
+            'node': nodo,
+            'nodes': nodo,                # alias compatible
+            'nodelist': nodo,             # alias compatible
+            'gres': f'gpu:{gpu_num}' if gpu_num else '',  # alias compatible
             'start': campos[9].strip() or '—',
             'time': elapsed or '—',
+            'elapsed': elapsed,
             '_fuente': 'live',
-            '_elapsed_h': _slurm_elapsed_horas(elapsed),
+            '_elapsed_h': _parse_elapsed_slurm(elapsed),
         })
 
     # Más recientes primero (JobID numérico cuando sea posible).
@@ -1529,7 +1562,16 @@ def _slurm_crear_usuario_unix(unix_user):
     except Exception:
         container = 'slurmctld'
 
-    container_cmd = ['/usr/bin/sudo', '-n', '/usr/bin/docker', 'exec', container,
+    # Ruta absoluta a docker: bajo systemd el PATH puede no incluir /usr/bin.
+    docker_bin = next(
+        (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
+         if os.path.exists(p)),
+        None,
+    )
+    if not docker_bin:
+        return False, '', 'docker no encontrado en /usr/bin, /usr/local/bin ni /bin'
+
+    container_cmd = ['/usr/bin/sudo', '-n', docker_bin, 'exec', container,
                      '/usr/sbin/useradd', '-m', '-s', '/bin/bash', unix_user]
     try:
         r = subprocess.run(container_cmd, capture_output=True, text=True, timeout=15)
@@ -4228,7 +4270,15 @@ def ws_terminal_start(data):
                 os.chdir(os.environ.get('HOME', '/root'))
             except Exception:
                 pass
-            os.execve('/usr/bin/sudo', ['sudo', 'docker', 'exec', '-it', 'slurmctld', 'bash'], os.environ)
+            # Rutas absolutas: bajo systemd el PATH puede no incluir /usr/bin.
+            docker_bin = next(
+                (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
+                 if os.path.exists(p)),
+                'docker',
+            )
+            os.execve('/usr/bin/sudo',
+                      ['sudo', docker_bin, 'exec', '-it', 'slurmctld', 'bash'],
+                      os.environ)
 
         os.close(sfd)
         with _active_terminals_lock:
@@ -4674,7 +4724,7 @@ def submit_job():
         os.chmod(tmp_path, 0o644)
 
         result = subprocess.run(
-            ['/usr/bin/sudo', '/usr/bin/docker', 'exec', '-i', 'slurmctld', '/usr/bin/sbatch', '--parsable'],
+            ['/usr/bin/sudo', '-n', '/usr/bin/docker', 'exec', '-i', 'slurmctld', '/usr/bin/sbatch', '--parsable'],
             input=full_script,
             capture_output=True, text=True, timeout=30
         )

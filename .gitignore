@@ -6,3 +6,7 @@ __pycache__/
 # Base SQLite local de desarrollo (Windows) y variables de entorno
 fnclust_dev.db
 .env
+
+# Backups de la base de datos (contienen datos sensibles)
+backup_*.sql
+*.sql.bak

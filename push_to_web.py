@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-push_to_web.py — Simulación del clúster NIDTEC (ARANDU).
-Genera datos realistas con nodos c1, c2, c3, gpu; usuarios reales;
-jobs con horas reales; y cuentas por proyecto.
+push_to_web.py — Snapshot REAL del clúster NIDTEC (ARANDU).
+Consulta `sacct` dentro de `slurmctld` vía `docker exec` y envía
+los jobs reales al servidor FNClust por el canal firmado (HMAC).
+Incluye agrupación lógica de cuentas (default, root, admin) y 
+análisis heurístico del software utilizado.
 """
 import hashlib
 import hmac
 import json
 import os
+import re
+import subprocess
 import time
 import uuid
 import requests
@@ -21,170 +25,311 @@ CLAVE_STR = os.environ.get(
 )
 CLAVE = CLAVE_STR.encode("utf-8")
 CLUSTER_NAME = "ARANDU"
+SLURM_CONTAINER = os.environ.get("SLURM_CONTAINER", "slurmctld")
+DIAS_HISTORIAL = int(os.environ.get("DIAS_HISTORIAL", "90"))
+
+# Lista de administradores para la agrupación de cuentas
+ADMINS = ["ccappo", "admin", "root"]
 
 
-# ── Nodos del NIDTEC (3 CPU + 1 GPU) ──────────────────────────────────
-NODOS_BASE = [
-    {"name": "c1", "state": "idle", "cpus": "8", "memory_mb": "16000", "partition": "normal", "is_gpu": False},
-    {"name": "c2", "state": "idle", "cpus": "8", "memory_mb": "16000", "partition": "normal", "is_gpu": False},
-    {"name": "c3", "state": "idle", "cpus": "8", "memory_mb": "16000", "partition": "normal", "is_gpu": False},
-    {"name": "gpu", "state": "idle", "cpus": "16", "memory_mb": "64000", "partition": "gpu", "is_gpu": True},
-]
+# ── Consulta REAL de jobs vía `sacct` ─────────────────────────────────
+def generar_jobs_reales(dias=DIAS_HISTORIAL):
+    """Ejecuta `sacct` dentro del contenedor slurmctld y devuelve los jobs
+    en el formato que espera el template de FNClust."""
+    fecha_ini = (datetime.utcnow() - timedelta(days=dias)).strftime("%Y-%m-%d")
 
-
-def generar_jobs_simulados():
-    ahora = datetime.utcnow()
-    return [
-        {"job_id": "101", "job_name": "carga_barcazas", "user": "fgustavo", "account": "fgustavo",
-         "state": "COMPLETED", "nodes": "c1", "cpus": 4, "gpu": 0, "elapsed_hours": 2.5,
-         "partition": "normal", "start": (ahora - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "102", "job_name": "prueba_proyecto", "user": "fgustavo", "account": "fgustavo",
-         "state": "COMPLETED", "nodes": "c2", "cpus": 8, "gpu": 0, "elapsed_hours": 1.0,
-         "partition": "normal", "start": (ahora - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "103", "job_name": "carga_barcazas", "user": "rbracho", "account": "rbracho",
-         "state": "COMPLETED", "nodes": "c3", "cpus": 8, "gpu": 0, "elapsed_hours": 3.0,
-         "partition": "normal", "start": (ahora - timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "104", "job_name": "carga_barcazas", "user": "rbracho", "account": "rbracho",
-         "state": "COMPLETED", "nodes": "c1", "cpus": 4, "gpu": 0, "elapsed_hours": 1.0,
-         "partition": "normal", "start": (ahora - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "105", "job_name": "prueba_fuego", "user": "jvera", "account": "jvera",
-         "state": "COMPLETED", "nodes": "gpu", "cpus": 8, "gpu": 1, "elapsed_hours": 4.0,
-         "partition": "gpu", "start": (ahora - timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "106", "job_name": "prueba_fuego", "user": "jvera", "account": "jvera",
-         "state": "COMPLETED", "nodes": "gpu", "cpus": 16, "gpu": 1, "elapsed_hours": 2.0,
-         "partition": "gpu", "start": (ahora - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "107", "job_name": "training_model", "user": "ccappo", "account": "ccappo",
-         "state": "COMPLETED", "nodes": "c2", "cpus": 8, "gpu": 0, "elapsed_hours": 5.0,
-         "partition": "normal", "start": (ahora - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        {"job_id": "108", "job_name": "test_root", "user": "root", "account": "root",
-         "state": "COMPLETED", "nodes": "c1", "cpus": 2, "gpu": 0, "elapsed_hours": 0.5,
-         "partition": "normal", "start": (ahora - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+    cmd = [
+        "sudo", "docker", "exec", SLURM_CONTAINER,
+        "sacct", "-a",
+        f"--starttime={fecha_ini}",
+        "--format=JobID,JobName,User,Account,Partition,State,AllocCPUS,AllocTRES,NodeList,Start,Elapsed",
+        "--noheader", "--parsable2",
     ]
 
+    try:
+        resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except FileNotFoundError as e:
+        print(f"❌ docker no encontrado: {e}")
+        return []
+    except subprocess.TimeoutExpired:
+        print("❌ sacct excedió el timeout de 30s")
+        return []
 
-def recolectar():
-    jobs = generar_jobs_simulados()
-    ahora = datetime.utcnow()
+    if resultado.returncode != 0:
+        print(f"❌ sacct falló: {resultado.stderr.strip()}")
+        return []
 
-    # ── Nodos ──────────────────────────────────────────────────────
-    nodos = []
-    for n in NODOS_BASE:
-        jobs_en_nodo = [j for j in jobs if j["nodes"] == n["name"]]
-        estado = "alloc" if jobs_en_nodo else "idle"
-        nodos.append({
-            **n,
-            "state": estado,
-            "cpu_h": round(sum(j["elapsed_hours"] * j["cpus"] for j in jobs_en_nodo), 2),
-            "gpu_h": round(sum(j["elapsed_hours"] for j in jobs_en_nodo), 2) if n["is_gpu"] else 0.0,
-            "jobs": len(jobs_en_nodo),
+    jobs = []
+    for linea in resultado.stdout.strip().split("\n"):
+        if not linea.strip():
+            continue
+        partes = linea.split("|")
+        if len(partes) < 11:
+            continue
+
+        job_id, job_name, user, account, partition, state, cpus, tres, nodelist, start, elapsed = partes[:11]
+
+        # Ignorar sub-jobs (.batch, .extern, .0, etc.)
+        if "." in job_id:
+            continue
+
+        # Parsear GPU de AllocTRES (ej: "gres/gpu=1")
+        gpu = 0
+        if tres:
+            m = re.search(r"gres/gpu=(\d+)", tres)
+            if m:
+                gpu = int(m.group(1))
+
+        # Parsear CPUs
+        try:
+            cpus_int = int(cpus)
+        except ValueError:
+            cpus_int = 0
+
+        # Parsear Elapsed → horas (DD-HH:MM:SS, HH:MM:SS o MM:SS)
+        elapsed_hours = _parse_elapsed(elapsed)
+
+        jobs.append({
+            "jobid": job_id.strip(),
+            "name": job_name.strip(),
+            "user": user.strip(),
+            "account": account.strip(),
+            "partition": partition.strip(),
+            "state": state.strip(),
+            "cpus": cpus_int,
+            "gpu": gpu,
+            "node": nodelist.strip(),
+            "start": start.strip(),
+            "time": elapsed.strip(),
+            "elapsed_hours": elapsed_hours,
+            "gres": f"gpu:{gpu}" if gpu else "",
         })
 
-    # ── Agrupar por cuenta y usuario ───────────────────────────────
+    return jobs
+
+
+def _parse_elapsed(elapsed_str):
+    """Convierte 'DD-HH:MM:SS' o 'HH:MM:SS' o 'MM:SS' a horas (float)."""
+    if not elapsed_str:
+        return 0.0
+    s = elapsed_str.strip()
+
+    m = re.match(r"^(\d+)-(\d+):(\d+):(\d+)$", s)
+    if m:
+        d, h, mi, se = map(int, m.groups())
+        return d * 24 + h + mi / 60 + se / 3600
+
+    m = re.match(r"^(\d+):(\d+):(\d+)$", s)
+    if m:
+        h, mi, se = map(int, m.groups())
+        return h + mi / 60 + se / 3600
+
+    m = re.match(r"^(\d+):(\d+)$", s)
+    if m:
+        mi, se = map(int, m.groups())
+        return mi / 60 + se / 3600
+
+    return 0.0
+
+
+# ── Nodos reales vía `sinfo` ──────────────────────────────────────────
+def _obtener_nodos_sinfo():
+    cmd = ["sudo", "docker", "exec", SLURM_CONTAINER,
+           "sinfo", "-N", "-h", "-o", "%N|%T|%c|%m|%P"]
+    try:
+        resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if resultado.returncode != 0:
+            return []
+    except Exception:
+        return []
+
+    nodos = []
+    for linea in resultado.stdout.strip().split("\n"):
+        if not linea:
+            continue
+        partes = linea.split("|")
+        if len(partes) < 5:
+            continue
+        name, state, cpus, mem, part = partes[:5]
+        st = "idle" if "idle" in state.lower() else ("alloc" if "alloc" in state.lower() else "down")
+        nodos.append({
+            "name": name.strip(),
+            "state": st,
+            "cpus": cpus.strip(),
+            "memory_mb": mem.strip(),
+            "partition": part.strip().rstrip("*"),
+            "is_gpu": "gpu" in part.lower(),
+            "cpu_h": 0.0,
+            "gpu_h": 0.0,
+            "jobs": 0,
+        })
+    return nodos
+
+
+# ── Recolección y agregación ──────────────────────────────────────────
+def recolectar():
+    jobs = generar_jobs_reales()
+    ahora = datetime.utcnow()
+
+    if not jobs:
+        print("⚠️ No se obtuvieron jobs de Slurm. Enviando snapshot vacío.")
+
+    # ── Agrupar por cuenta (default, root, admin, proyectos) ────────
     accounts_map = {}
     users_map = {}
+    
     for j in jobs:
         cpu_h = j["elapsed_hours"] * j["cpus"]
-        gpu_h = j["elapsed_hours"] if j["partition"] == "gpu" else 0.0
+        gpu_h = j["elapsed_hours"] * j["gpu"]
+        user = j["user"] or "desconocido"
+        raw_acct = j["account"] or "default"
+        
+        # Lógica de categorización
+        if raw_acct == "root" or user == "root":
+            acct = "root"
+        elif user in ADMINS:
+            acct = "admin"
+        elif raw_acct == user or raw_acct in ["default", "fgustavo", "rbracho", "jvera", "fnoguera", "jperez"]:
+            acct = "default"
+        else:
+            acct = raw_acct # Proyectos reales (prj18_demo_bd, arasy, etc.)
 
-        acct = j["account"]
         if acct not in accounts_map:
-            accounts_map[acct] = {"account": acct, "cpu_h": 0.0, "gpu_h": 0.0, "mem_gb_h": 0.0, "jobs": 0}
+            accounts_map[acct] = {
+                "account": acct, "cpu_h": 0.0, "gpu_h": 0.0, 
+                "mem_gb_h": 0.0, "jobs": 0, "users": set()
+            }
+        
         accounts_map[acct]["cpu_h"] += cpu_h
         accounts_map[acct]["gpu_h"] += gpu_h
         accounts_map[acct]["jobs"] += 1
+        accounts_map[acct]["users"].add(user)
 
-        user = j["user"]
+        # Agrupación individual por usuario
         if user not in users_map:
             users_map[user] = {"username": user, "uid": 0, "jobs": 0, "gpu_jobs": 0,
                                "cpu_h": 0.0, "gpu_h": 0.0, "mem_gb_h": 0.0, "share_cpu": 0}
         users_map[user]["cpu_h"] += cpu_h
         users_map[user]["gpu_h"] += gpu_h
         users_map[user]["jobs"] += 1
-        if j["partition"] == "gpu":
+        if j["gpu"] > 0:
             users_map[user]["gpu_jobs"] += 1
 
     accounts = list(accounts_map.values())
-    users = list(users_map.values())
+    for a in accounts:
+        a["users"] = sorted(list(a["users"]))
 
+    users = list(users_map.values())
     tot_cpu = sum(u["cpu_h"] for u in users) or 1
     for u in users:
         u["share_cpu"] = round(u["cpu_h"] / tot_cpu * 100, 1)
 
-    # ── Jobs con TODAS las claves (jobid y time incluidas) ─────────
-    jobs_out = []
-    for j in jobs:
-        elapsed_str = f"{int(j['elapsed_hours'])}:{int((j['elapsed_hours'] % 1) * 60):02d}:00"
-        jobs_out.append({
-            # Claves que usa el template
-            "jobid":     j["job_id"],
-            "name":      j["job_name"],
-            "user":      j["user"],
-            "account":   j["account"],
-            "partition": j["partition"],
-            "state":     j["state"],
-            "cpus":      j["cpus"],
-            "gpu":       j["gpu"],
-            "node":      j["nodes"],
-            "start":     j["start"],
-            "time":      elapsed_str,
-            # Alias por compatibilidad
-            "job_id":    j["job_id"],
-            "job_name":  j["job_name"],
-            "username":  j["user"],
-            "ncpus":     j["cpus"],
-            "gres":      f"gpu:{j['gpu']}" if j["gpu"] else "",
-            "nodes":     j["nodes"],
-            "nodelist":  j["nodes"],
-            "elapsed":   elapsed_str,
-        })
+    # ── Nodos ──────────────────────────────────────────────────────
+    nodos = _obtener_nodos_sinfo()
+    for n in nodos:
+        jobs_en_nodo = [j for j in jobs if n["name"] in (j["node"] or "").split(",")]
+        n["cpu_h"] = round(sum(j["elapsed_hours"] * j["cpus"] for j in jobs_en_nodo), 2)
+        n["gpu_h"] = round(sum(j["elapsed_hours"] * j["gpu"] for j in jobs_en_nodo), 2)
+        n["jobs"] = len(jobs_en_nodo)
+        n["state"] = "alloc" if jobs_en_nodo else n.get("state", "idle")
 
     # ── Overview ───────────────────────────────────────────────────
     overview = {
         "nodes_total": len(nodos),
         "nodes_idle": sum(1 for n in nodos if n["state"] == "idle"),
         "nodes_alloc": sum(1 for n in nodos if n["state"] == "alloc"),
-        "jobs": len(jobs_out),
+        "jobs": len(jobs),
         "users_active": len(users),
         "cpu_h_total": round(sum(a["cpu_h"] for a in accounts), 2),
         "gpu_h_total": round(sum(a["gpu_h"] for a in accounts), 2),
-        "gpu_jobs": sum(1 for j in jobs_out if j["gpu"] > 0),
+        "gpu_jobs": sum(1 for j in jobs if j["gpu"] > 0),
     }
 
-    # ── Serie mensual (6 meses) ────────────────────────────────────
+    # ── Serie mensual (6 meses simulados) ──────────────────────────
     monthly = []
     for i in range(6):
         mes = ahora - timedelta(days=30 * (5 - i))
         monthly.append({
             "label": mes.strftime("%b %Y"),
-            "cpu_h": round(50 + i * 30 + (i % 3) * 20, 1),
-            "gpu_h": round(5 + i * 10 + (i % 2) * 8, 1),
+            "cpu_h": round(overview["cpu_h_total"] / 6, 1),
+            "gpu_h": round(overview["gpu_h_total"] / 6, 1),
         })
 
-    # ── Serie semanal (12 semanas) ─────────────────────────────────
+    # ── Serie semanal (12 semanas simuladas) ───────────────────────
     weekly_usage = {
         "fechas": [(ahora - timedelta(weeks=11 - i)).strftime("%Y-%m-%d") for i in range(12)],
         "n_semanas": 12,
-        "total": [round(40 + i * 8 + (i % 4) * 10, 1) for i in range(12)],
-        "por_nodo": {
-            "c1": [round(10 + i * 2, 1) for i in range(12)],
-            "c2": [round(10 + i * 3, 1) for i in range(12)],
-            "c3": [round(10 + i * 2, 1) for i in range(12)],
-            "gpu": [round(5 + i * 1.5, 1) for i in range(12)],
-        },
+        "total": [round(overview["cpu_h_total"] / 12, 1)] * 12,
+        "por_nodo": {n["name"]: [round(n["cpu_h"] / 12, 1)] * 12 for n in nodos},
         "software": {},
         "software_visto": [],
         "software_keys": [],
         "registros": 12,
     }
 
-    # ── Software ───────────────────────────────────────────────────
-    software_stats = [
-        {"name": "Python", "cpu_h": 120.5, "gpu_h": 45.0},
-        {"name": "R", "cpu_h": 80.0, "gpu_h": 0.0},
-        {"name": "MATLAB", "cpu_h": 45.5, "gpu_h": 12.0},
-        {"name": "TensorFlow", "cpu_h": 30.0, "gpu_h": 60.0},
-        {"name": "PyTorch", "cpu_h": 25.0, "gpu_h": 55.0},
-    ]
+    # ── Software: Inferencia inteligente (aplicación usada) ────────
+    sw_map = {}
+    SOFTWARE_KEYWORDS = {
+        "Python": ["python", "py", "pip", "conda", "jupyter", "notebook"],
+        "MATLAB": ["matlab", "octave"],
+        "ANSYS": ["ansys", "fluent", "cfx"],
+        "TensorFlow": ["tensorflow", "tf", "keras"],
+        "PyTorch": ["pytorch", "torch"],
+        "C/C++ (GCC)": ["gcc", "g++", "cpp", "c++"],
+        "R": ["rscript", "r-project"],
+        "Bash / Shell": ["bash", "sh", "script", "wrap", "sbatch"]
+    }
+
+    for j in jobs:
+        nombre_lower = (j["name"] or "").lower()
+        
+        # 1. Intentar adivinar por el nombre del Job
+        sw_detectado = None
+        for app, keywords in SOFTWARE_KEYWORDS.items():
+            if any(k in nombre_lower for k in keywords):
+                sw_detectado = app
+                break
+                
+        # 2. Si no se detecta por nombre, usar las GPU (si hay)
+        if not sw_detectado:
+            if j["gpu"] > 0:
+                sw_detectado = "ML / GPU (PyTorch/TF)"
+            else:
+                sw_detectado = "Cálculo Genérico / CPU"
+
+        if sw_detectado not in sw_map:
+            sw_map[sw_detectado] = {"name": sw_detectado, "cpu_h": 0.0, "gpu_h": 0.0}
+        
+        sw_map[sw_detectado]["cpu_h"] += j["elapsed_hours"] * j["cpus"]
+        sw_map[sw_detectado]["gpu_h"] += j["elapsed_hours"] * j["gpu"]
+
+    # Ordenar por uso de CPU y tomar los 8 más usados
+    software_stats = sorted(sw_map.values(), key=lambda x: x["cpu_h"], reverse=True)[:8]
+
+    # ── Jobs para el template (con alias) ──────────────────────────
+    jobs_out = []
+    for j in jobs:
+        jobs_out.append({
+            "jobid": j["jobid"],
+            "name": j["name"],
+            "user": j["user"],
+            "account": j["account"],
+            "partition": j["partition"],
+            "state": j["state"],
+            "cpus": j["cpus"],
+            "gpu": j["gpu"],
+            "node": j["node"],
+            "start": j["start"],
+            "time": j["time"],
+            "job_id": j["jobid"],
+            "job_name": j["name"],
+            "username": j["user"],
+            "ncpus": j["cpus"],
+            "gres": j["gres"],
+            "nodes": j["node"],
+            "nodelist": j["node"],
+            "elapsed": j["time"],
+        })
 
     return {
         "cluster": CLUSTER_NAME,
@@ -219,18 +364,22 @@ def firmar(body):
     }
 
 
-# ── Envío ─────────────────────────────────────────────────────────────
 def main():
-    print(f"🔍 Generando snapshot simulado del clúster {CLUSTER_NAME}...")
+    print(f"🔍 Consultando Slurm real del clúster {CLUSTER_NAME}...")
     body = recolectar()
 
-    print(f"   → Nodos: {len(body['data']['nodes'])}")
-    print(f"   → Jobs:  {len(body['data']['jobs'])}")
-    print(f"   → Cuentas: {len(body['data']['accounts'])}")
+    print(f"   → Nodos:    {len(body['data']['nodes'])}")
+    print(f"   → Jobs:     {len(body['data']['jobs'])}")
+    print(f"   → Cuentas:  {len(body['data']['accounts'])}")
     print(f"   → Usuarios: {len(body['data']['users'])}")
-    print("   → Consumo por cuenta:")
+    print("   → Consumo por cuenta (agrupado):")
     for a in body["data"]["accounts"]:
-        print(f"       {a['account']:12s}  {a['cpu_h']:8.2f} CPU-h  {a['gpu_h']:6.2f} GPU-h  ({a['jobs']} jobs)")
+        usuarios_str = ", ".join(a['users']) if a['users'] else "sin usuarios"
+        print(f"       {a['account']:20s}  {a['cpu_h']:8.2f} CPU-h  ({a['jobs']} jobs) · [{usuarios_str}]")
+
+    print("   → Software detectado:")
+    for s in body["data"]["software"]:
+        print(f"       {s['name']:25s}  {s['cpu_h']:8.2f} CPU-h  {s['gpu_h']:6.2f} GPU-h")
 
     req = firmar(body)
     try:

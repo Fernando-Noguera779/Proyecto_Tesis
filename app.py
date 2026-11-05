@@ -2882,34 +2882,61 @@ def proyectos():
     user = db.session.get(Usuario, user_id)
     is_admin = bool(user and user.es_administrador)
 
-    # Copia del último snapshot empujado por el clúster (HMAC). Se usa como
-    # respaldo antes del dump estático si sacct/sreport no están disponibles.
-    snapshot_jobs = []
-    snapshot_accounts = []
+    # ── 1. OBTENER DATOS DEL CLÚSTER (Jerarquía estricta) ──────────
+    # Prioridad: Snapshot (agrupado) > SSH en vivo > Estático
+    
+    snapshot_jobs, snapshot_accounts, snapshot_users = [], [], []
+    real_overview, real_monthly = {}, []
+    _fuente_jobs, _fuente_consumo = 'estatico', 'estatico'
+    breakdown = {'users': [], 'software': [], 'nodes': [], 'totals': {}}
 
     try:
         real_overview, breakdown, real_monthly = get_latest_slurm_data()
         if breakdown.get('_fuente') == 'snapshot':
-            real_accounts = breakdown.get('accounts') or []
-            real_jobs = breakdown.get('jobs') or []
-            snapshot_jobs = list(real_jobs)
-            snapshot_accounts = list(real_accounts)
-        else:
-            real_accounts = []
-            real_jobs = []
-            try:
-                real_accounts = slurm_data.account_usage()
-                real_jobs = slurm_data.job_queue(limit=60)
-            except Exception as e:
-                registrar_error(e, contexto='proyectos: respaldo estatico slurm_data (accounts/jobs)')
+            _fuente_jobs = 'snapshot'
+            _fuente_consumo = 'snapshot'
+            snapshot_jobs = breakdown.get('jobs') or []
+            snapshot_accounts = breakdown.get('accounts') or []
+            snapshot_users = breakdown.get('users') or []
     except Exception as e:
-        registrar_error(e, contexto='proyectos: obtener datos del cluster')
-        real_users, real_accounts, real_monthly, real_jobs = [], [], [], []
-        real_overview = {}
-        breakdown = {'users': [], 'software': [], 'nodes': [], 'totals': {}}
+        registrar_error(e, contexto='proyectos: leer snapshot')
 
+    # Si no hay snapshot válido, intentar en vivo (SSH/Docker)
+    if _fuente_jobs != 'snapshot':
+        try:
+            real_jobs_live, _fuente_jobs = _slurm_jobs_con_fuente()
+            if _fuente_jobs == 'live':
+                consumo_live, _fuente_consumo = _slurm_consumo_con_fuente(
+                    jobs=real_jobs_live, fuente_jobs='live'
+                )
+                # Formatear jobs y accounts de la fuente en vivo
+                real_jobs = real_jobs_live
+                real_accounts = [
+                    {'account': k, 'jobs': v.get('jobs', 0), 'gpu_jobs': v.get('gpu_jobs', 0),
+                     'cpu_h': v.get('cpu_h', 0.0), 'gpu_h': v.get('gpu_h', 0.0),
+                     'mem_gb_h': v.get('mem_gb_h', 0.0), 'users': v.get('users', [])}
+                    for k, v in consumo_live.items()
+                ]
+                real_users = _slurm_usuarios_desde_jobs(real_jobs_live)
+            else:
+                # Fallback estático si SSH falla
+                real_jobs = slurm_data.job_queue(limit=60)
+                real_accounts = slurm_data.account_usage()
+                real_users = slurm_data.user_usage()
+        except Exception as e:
+            registrar_error(e, contexto='proyectos: fallback a datos en vivo/estaticos')
+            real_jobs = slurm_data.job_queue(limit=60)
+            real_accounts = slurm_data.account_usage()
+            real_users = slurm_data.user_usage()
+    else:
+        # Usar datos del snapshot (ya vienen agrupados y formateados)
+        real_jobs = snapshot_jobs
+        real_accounts = snapshot_accounts
+        real_users = snapshot_users
+
+    # ── 2. NORMALIZAR USUARIOS ─────────────────────────────────────
     _users_norm = []
-    for u in (breakdown.get('users') or []):
+    for u in (real_users or []):
         if not isinstance(u, dict):
             continue
         _users_norm.append({
@@ -2924,74 +2951,18 @@ def proyectos():
         })
     real_users = _users_norm
 
+    # ── 3. CALCULAR RESUMEN DEL CLÚSTER ────────────────────────────
     cluster_summary = {
-        'cpu_h': real_overview.get('cpu_h_total', 0),
-        'gpu_h': real_overview.get('gpu_h_total', 0),
-        'jobs': real_overview.get('jobs', 0),
-        'users_active': real_overview.get('users_active', 0),
+        'cpu_h': round(sum(a.get('cpu_h', 0) for a in real_accounts), 1),
+        'gpu_h': round(sum(a.get('gpu_h', 0) for a in real_accounts), 1),
+        'jobs': len(real_jobs),
+        'users_active': len({(j.get('user') or '').lower() for j in real_jobs if (j.get('user') or '').strip()}),
         'month_label': (real_monthly[-1] if real_monthly else {}).get('label', ''),
         'month_cpu_h': (real_monthly[-1] if real_monthly else {}).get('cpu_h', 0),
         'month_gpu_h': (real_monthly[-1] if real_monthly else {}).get('gpu_h', 0),
     }
 
-    # ── Jobs y consumo EN VIVO (sacct / sreport) ─────────────────────
-    # Una sola consulta cacheada 30 s para todo el clúster: evita N
-    # conexiones SSH (una por proyecto) y mantiene /proyectos liviano.
-    # Si Slurm no responde se conserva el volcado estático y la UI avisa.
-    try:
-        real_jobs, _fuente_jobs = _slurm_jobs_con_fuente()
-    except Exception as e:
-        registrar_error(e, contexto='proyectos: obtener jobs en vivo')
-        real_jobs, _fuente_jobs = [], 'estatico'
-
-    if _fuente_jobs == 'estatico' and snapshot_jobs:
-        # Un snapshot firmado del clúster es más fiel que el dump de ejemplo.
-        real_jobs = snapshot_jobs
-        _fuente_jobs = 'snapshot'
-
-    try:
-        consumo_live, _fuente_consumo = _slurm_consumo_con_fuente(
-            jobs=real_jobs, fuente_jobs=_fuente_jobs
-        )
-    except Exception as e:
-        registrar_error(e, contexto='proyectos: obtener consumo en vivo')
-        consumo_live, _fuente_consumo = {}, 'estatico'
-
-    if _fuente_jobs == 'snapshot' and snapshot_accounts:
-        real_accounts = snapshot_accounts
-        _fuente_consumo = 'snapshot'
-
-    if _fuente_consumo == 'live':
-        # Los datos reales mandan: reemplazamos las cuentas del volcado.
-        real_accounts = [
-            {
-                'account': cuenta,
-                'jobs': datos.get('jobs', 0),
-                'gpu_jobs': datos.get('gpu_jobs', 0),
-                'cpu_h': datos.get('cpu_h', 0.0),
-                'gpu_h': datos.get('gpu_h', 0.0),
-                'mem_gb_h': datos.get('mem_gb_h', 0.0),
-                'users': datos.get('users', []),
-            }
-            for cuenta, datos in consumo_live.items()
-        ]
-        real_accounts.sort(key=lambda a: -a['cpu_h'])
-
-    if _fuente_jobs == 'live':
-        # El consumo por usuario del volcado ya no representa al clúster.
-        real_users = _slurm_usuarios_desde_jobs(real_jobs)
-
-    if _fuente_jobs == 'live' or _fuente_consumo == 'live':
-        cluster_summary.update({
-            'cpu_h': round(sum(a.get('cpu_h', 0) for a in real_accounts), 1),
-            'gpu_h': round(sum(a.get('gpu_h', 0) for a in real_accounts), 1),
-            'jobs': len(real_jobs),
-            'users_active': len({
-                (j.get('user') or '').lower()
-                for j in real_jobs if (j.get('user') or '').strip()
-            }),
-        })
-
+    # ── 4. PREPARAR DATOS PARA GRÁFICOS ────────────────────────────
     chart_monthly = {
         'labels': [m['label'] for m in real_monthly],
         'cpu_h': [m['cpu_h'] for m in real_monthly],
@@ -3008,16 +2979,12 @@ def proyectos():
         'cpu_h': [n['cpu_h'] for n in breakdown.get('nodes', [])],
         'gpu_h': [n['gpu_h'] for n in breakdown.get('nodes', [])],
     }
+
     real_by_user = {u['username']: u for u in real_users}
     real_by_account = {a['account']: a for a in real_accounts}
-    # El % del cluster se calcula sobre las cuentas (que incluyen consumo de
-    # todos sus usuarios); si no hay cuentas, se usa el total por usuario.
-    tot_cpu_h = (
-        sum(a.get('cpu_h', 0) for a in real_accounts)
-        or sum(u['cpu_h'] for u in real_users)
-        or 1
-    )
+    tot_cpu_h = sum(a.get('cpu_h', 0) for a in real_accounts) or sum(u['cpu_h'] for u in real_users) or 1
 
+    # ── 5. CONSTRUIR LA LISTA DE PROYECTOS (Desde BD) ──────────────
     proyectos_reales = (
         db.session.query(Proyecto)
         .options(
@@ -3033,11 +3000,11 @@ def proyectos():
     for p in proyectos_reales:
         s = p.solicitud_aprobada.solicitud
 
+        # Filtrar por permisos si no es admin
         if not is_admin:
             es_solicitante = s.id_usuario_solicitante == user_id
             es_participante = any(
-                part.investigador is not None
-                and part.investigador.id_usuario == user_id
+                part.investigador is not None and part.investigador.id_usuario == user_id
                 for part in p.participaciones
             )
             if not (es_solicitante or es_participante):
@@ -3069,86 +3036,56 @@ def proyectos():
                 'unix_user': inv.unix_user or '',
                 'fecha_alta': part.fecha_alta.strftime('%Y-%m-%d') if part.fecha_alta else '',
             })
+        
         if principal is None and primer_investigador is not None:
             principal = primer_investigador
 
         if principal is not None:
             investigador = principal.nombre_completo
             email = principal.correo_electronico or ''
-            username = (
-                principal.unix_user
-                or s.slurm_unix_user
-                or email.split('@')[0].strip().lower()
-            )
+            username = principal.unix_user or s.slurm_unix_user or email.split('@')[0].strip().lower()
         else:
-            investigador = s.nombre_solicitante or (
-                s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido"
-            )
-            email = s.correo_solicitante or (
-                s.usuario.correo_electronico if s.usuario else ''
-            ) or ''
+            investigador = s.nombre_solicitante or (s.usuario.nombre_apellido if s.usuario else "Usuario Desconocido")
+            email = s.correo_solicitante or (s.usuario.correo_electronico if s.usuario else '') or ''
             username = s.slurm_unix_user or email.split('@')[0].strip().lower()
 
-        acct = (
-            p.slurm_account
-            or s.slurm_account
-            or account_de_investigador(investigador)
-        )
+        acct = p.slurm_account or s.slurm_account or account_de_investigador(investigador)
 
+        # Buscar consumo del proyecto en los datos del clúster (Snapshot o Live)
         ra = real_by_account.get(acct)
         ru = real_by_user.get(username)
-        fuente = None
+        fuente = 'snapshot' if _fuente_jobs == 'snapshot' else ('live' if _fuente_jobs == 'live' else 'estatico')
 
         if ra:
-            fuente = 'account'
             real = {
-                'username': investigador,
-                'jobs': ra.get('jobs', 0),
-                'gpu_jobs': ra.get('gpu_jobs', 0),
-                'cpu_h': ra.get('cpu_h', 0.0),
-                'gpu_h': ra.get('gpu_h', 0.0),
-                'mem_gb_h': ra.get('mem_gb_h', 0.0),
-                'share_cpu': int(ra.get('cpu_h', 0.0) / tot_cpu_h * 100),
+                'username': investigador, 'jobs': ra.get('jobs', 0), 'gpu_jobs': ra.get('gpu_jobs', 0),
+                'cpu_h': ra.get('cpu_h', 0.0), 'gpu_h': ra.get('gpu_h', 0.0), 
+                'mem_gb_h': ra.get('mem_gb_h', 0.0), 'share_cpu': int(ra.get('cpu_h', 0.0) / tot_cpu_h * 100),
             }
         elif ru:
-            fuente = 'usuario'
             real = {
-                'username': ru['username'],
-                'jobs': ru['jobs'],
-                'gpu_jobs': ru['gpu_jobs'],
-                'cpu_h': ru['cpu_h'],
-                'gpu_h': ru['gpu_h'],
-                'mem_gb_h': ru['mem_gb_h'],
-                'share_cpu': ru['share_cpu'],
+                'username': ru['username'], 'jobs': ru['jobs'], 'gpu_jobs': ru['gpu_jobs'],
+                'cpu_h': ru['cpu_h'], 'gpu_h': ru['gpu_h'], 
+                'mem_gb_h': ru['mem_gb_h'], 'share_cpu': ru['share_cpu'],
             }
         else:
             real = {'username': username or '—', 'jobs': 0, 'gpu_jobs': 0,
                     'cpu_h': 0.0, 'gpu_h': 0.0, 'mem_gb_h': 0.0, 'share_cpu': 0}
 
         db_proyectos.append({
-            'id': s.id_solicitud,
-            'id_proyecto': p.id_proyecto,
-            'nombre': s.nombre_proyecto,
-            'investigador': investigador,
-            'acct': acct,
-            'slurm_account': p.slurm_account or '',
-            'unix_user': username,
-            'job': job_de_proyecto(s.nombre_proyecto),
-            'origen_consumo': fuente,
-            'recursos': s.detalles_mv or 'Recursos asignados',
+            'id': s.id_solicitud, 'id_proyecto': p.id_proyecto,
+            'nombre': s.nombre_proyecto, 'investigador': investigador,
+            'acct': acct, 'slurm_account': p.slurm_account or '',
+            'unix_user': username, 'job': job_de_proyecto(s.nombre_proyecto),
+            'origen_consumo': fuente, 'recursos': s.detalles_mv or 'Recursos asignados',
             'estado': estado_mostrar,
             'fecha_fin': s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else 'N/A',
-            'real': real,
-            'participaciones': participaciones,
-            # Alias explícito para la columna "Investigadores" de proyectos.html.
-            'investigadores': participaciones,
-            'num_investigadores': len(participaciones),
-            'con_acceso': sum(
-                1 for x in participaciones
-                if x['requiere_acceso'] and x['estado_acceso'] == 'ACTIVO'
-            ),
+            'real': real, 'participaciones': participaciones,
+            'investigadores': participaciones, 'num_investigadores': len(participaciones),
+            'con_acceso': sum(1 for x in participaciones if x['requiere_acceso'] and x['estado_acceso'] == 'ACTIVO'),
         })
 
+    # ── 6. FILTRAR DATOS SI NO ES ADMIN ────────────────────────────
     mis_accts = {p['acct'] for p in db_proyectos}
     mis_users = {p['unix_user'].lower() for p in db_proyectos if p.get('unix_user')}
     for p in db_proyectos:
@@ -3164,18 +3101,15 @@ def proyectos():
     }
 
     if not is_admin:
-        real_users = [u for u in real_users
-                      if (u.get('username') or '').lower() in mis_users]
-        real_accounts = [a for a in real_accounts
-                         if a.get('account') in mis_accts]
-        real_jobs = [j for j in real_jobs
-                     if j.get('account') in mis_accts
-                     or (j.get('user') or '').lower() in mis_users]
+        real_users = [u for u in real_users if (u.get('username') or '').lower() in mis_users]
+        real_accounts = [a for a in real_accounts if a.get('account') in mis_accts]
+        real_jobs = [j for j in real_jobs if j.get('account') in mis_accts or (j.get('user') or '').lower() in mis_users]
         breakdown = {'nodes': [], 'users': [], 'software': [], 'totals': {}}
         chart_monthly = {'labels': [], 'cpu_h': [], 'gpu_h': []}
         chart_software = {'labels': [], 'cpu_h': [], 'gpu_h': []}
         chart_nodes = {'labels': [], 'cpu_h': [], 'gpu_h': []}
 
+    # ── 7. GRÁFICO DE PARTICIONES ──────────────────────────────────
     part_counts = {}
     for j in real_jobs:
         p = j.get('partition', '—')
@@ -3186,15 +3120,16 @@ def proyectos():
     }
 
     unread_count, unread_notifs = get_unread_notifications(user_id)
-    return render_template('proyectos.html', is_admin=is_admin, proyectos=db_proyectos,
-                           cluster=cluster_summary, mis_kpis=mis_kpis, real_users=real_users,
-                           real_accounts=real_accounts, real_jobs=real_jobs,
-                           _fuente_jobs=_fuente_jobs, _fuente_consumo=_fuente_consumo,
-                           tot_cpu_h=tot_cpu_h, breakdown=breakdown,
-                           chart_monthly=chart_monthly, chart_software=chart_software,
-                           chart_nodes=chart_nodes, chart_partitions=chart_partitions,
-                           unread_count=unread_count, unread_notifs=unread_notifs)
-
+    return render_template(
+        'proyectos.html', is_admin=is_admin, proyectos=db_proyectos,
+        cluster=cluster_summary, mis_kpis=mis_kpis, real_users=real_users,
+        real_accounts=real_accounts, real_jobs=real_jobs,
+        _fuente_jobs=_fuente_jobs, _fuente_consumo=_fuente_consumo,
+        tot_cpu_h=tot_cpu_h, breakdown=breakdown,
+        chart_monthly=chart_monthly, chart_software=chart_software,
+        chart_nodes=chart_nodes, chart_partitions=chart_partitions,
+        unread_count=unread_count, unread_notifs=unread_notifs
+    )
 
 @app.route('/recursos')
 def recursos():

@@ -808,7 +808,6 @@ def registro():
         nombre = request.form.get('nombre')
         correo = request.form.get('correo')
         password = request.form.get('password')
-        es_admin = True if request.form.get('es_admin') else False
 
         if Usuario.query.filter_by(correo_electronico=correo).first():
             flash('El correo ya está registrado', 'danger')
@@ -819,7 +818,7 @@ def registro():
             nombre_apellido=nombre,
             correo_electronico=correo,
             password_hash=hashed_pw,
-            es_administrador=es_admin
+            es_administrador=False
         )
         db.session.add(nuevo_usuario)
         db.session.commit()
@@ -3281,6 +3280,49 @@ def actualizar_perfil():
         registrar_error(e, contexto='perfil: actualizar nombre/correo del usuario')
         db.session.rollback()
         flash('Error: El correo electrónico ya está en uso', 'danger')
+
+    return redirect(url_for('perfil'))
+
+
+@app.route('/cambiar_password', methods=['POST'])
+def cambiar_password():
+    if 'user_id' not in session:
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    user = db.session.get(Usuario, session['user_id'])
+    if not user:
+        flash('Usuario no encontrado', 'danger')
+        return redirect(url_for('login'))
+
+    actual = request.form.get('current_password') or ''
+    nueva = request.form.get('new_password') or ''
+    confirmar = request.form.get('confirm_password')
+
+    if not bcrypt.check_password_hash(user.password_hash, actual):
+        flash('La contraseña actual no es correcta', 'danger')
+        return redirect(url_for('perfil'))
+
+    if len(nueva) < 6:
+        flash('La nueva contraseña debe tener al menos 6 caracteres', 'danger')
+        return redirect(url_for('perfil'))
+
+    if confirmar is not None and nueva != confirmar:
+        flash('Las contraseñas no coinciden', 'danger')
+        return redirect(url_for('perfil'))
+
+    if bcrypt.check_password_hash(user.password_hash, nueva):
+        flash('La nueva contraseña debe ser distinta de la actual', 'warning')
+        return redirect(url_for('perfil'))
+
+    try:
+        user.password_hash = bcrypt.generate_password_hash(nueva).decode('utf-8')
+        db.session.commit()
+        flash('Contraseña actualizada correctamente', 'success')
+    except Exception as e:
+        registrar_error(e, contexto='perfil: cambiar contraseña')
+        db.session.rollback()
+        flash('No se pudo actualizar la contraseña', 'danger')
 
     return redirect(url_for('perfil'))
 

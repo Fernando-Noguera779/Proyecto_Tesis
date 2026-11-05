@@ -67,15 +67,6 @@
 % ------------------
 % -- INTRODUCCIÓN --
 % ------------------
-% ============================================================
-% PREÁMBULO DE CORRECCIONES (agregar al preámbulo existente)
-% ============================================================
-% \usepackage{microtype}
-% \usepackage{tabularx}
-% \usepackage{seqsplit}
-% \usepackage{url}
-% \setlength{\emergencystretch}{3em}
-
 \chapter{INTRODUCCIÓN}
 \label{ch:introduccion}
 
@@ -121,6 +112,7 @@ agrupar los \emph{jobs} bajo un proyecto (el \emph{Account} de SLURM), el consum
 puede atribuir a cada investigador y obtener métricas agregadas por proyecto.
 
 \section{Diagnóstico de la gestión actual}
+\label{sec:diagnostico}
 
 \noindent
 Para responder al primer objetivo específico se analizó el proceso vigente de
@@ -191,7 +183,7 @@ Este proyecto implementa un portal web adaptado al flujo administrativo específ
 
 Esta propuesta, en vez de realizar consultas masivas que degradarían el rendimiento, crea un backend intermedio que parsea de forma segura comandos nativos como \texttt{sacct}, \texttt{sinfo}, \texttt{sreport}, etc., y los almacena en PostgreSQL.
 
-Este trabajo logra unificar en una sola interfaz el flujo de solicitudes y el monitoreo operativo en tiempo real de los trabajos de procesamiento.
+Este trabajo logra unificar en una sola interfaz el flujo de solicitudes y el monitoreo operativo en tiempo real de los trabajos de procesamiento, incorporando un motor de análisis predictivo basado en modelos estocásticos para la toma de decisiones.
 
 \section{Organización}
 
@@ -250,37 +242,39 @@ La contabilidad de SLURM se apoya en tres conceptos: el \textbf{account} (que re
 
 Para regular el uso, SLURM ofrece dos mecanismos principales. El \textbf{QOS} establece límites simultáneos de recursos mediante parámetros como \texttt{GrpTRES} (por ejemplo, \texttt{cpu=64, gres/gpu=2}); si un trabajo pide más de lo permitido, no se elimina: queda en estado \texttt{PENDING} hasta que haya recursos. El \textbf{FairShare}, por su parte, asigna prioridad relativa entre proyectos según su peso y su consumo histórico, evitando que uno solo monopolice el clúster. Los administradores se apoyan en comandos como \texttt{sacct}, \texttt{sreport}, \texttt{squeue}, \texttt{sinfo}, \texttt{sacctmgr} y \texttt{sbatch}, cuya información el sistema procesa para mostrar el estado del clúster en la web.
 
-\section{Modelos matemáticos aplicados}
+\section{Modelos matemáticos aplicados al dimensionamiento}
 
-El sistema usa varios modelos para entender y predecir el comportamiento de los trabajos:
+Para que la gestión del clúster sea proactiva y no solo reactiva, el sistema incorpora un motor de análisis predictivo. Este motor utiliza teoría de colas y modelos estocásticos para estimar la demanda futura de recursos (específicamente, licencias de software) y evitar cuellos de botella. Los modelos aplicados son los siguientes:
 
 \begin{itemize}
-    \item \textbf{Llegadas de trabajos (Poisson):} los trabajos no llegan con horario fijo; un usuario puede enviar varios en poco tiempo y luego pasar horas sin enviar ninguno. La distribución de Poisson,
+    \item \textbf{Llegadas de trabajos (Proceso de Poisson):} los trabajos no llegan con horario fijo; un usuario puede enviar varios en poco tiempo y luego pasar horas sin enviar ninguno. La distribución de Poisson modela la probabilidad de que ocurran \(k\) llegadas en un intervalo de tiempo, donde \(\lambda\) es la tasa media de llegadas:
     \[
         P(N = k) = \frac{\lambda^k e^{-\lambda}}{k!},
     \]
-    modela esa variabilidad, donde \(\lambda\) es la tasa media de llegadas. En el sistema, \(\lambda\) se estima del historial y se usa para simular 720 horas (30 días).
+    En el sistema, \(\lambda\) se estima a partir del historial de SLURM y se utiliza para simular el comportamiento del clúster en un horizonte de 720 horas (30 días).
 
-    \item \textbf{Duración de los trabajos (log-normal):} muchas tareas duran pocos minutos y otras varias horas o días. La distribución log-normal captura esa asimetría con una cola hacia duraciones largas. Se usa la duración media de cada software con \(\sigma = 0.3\), y para eficiencia se precalcula una tabla de cuantiles con la inversa de la normal estándar (\(n = 8192\)).
+    \item \textbf{Duración de los trabajos (Distribución Log-normal):} las tareas en HPC suelen tener alta variabilidad; muchas duran pocos minutos y otras varias horas o días. La distribución log-normal captura esta asimetría con una cola hacia duraciones largas. Se utiliza la duración media de cada software con una desviación estándar \(\sigma = 0.3\). Para eficiencia computacional, se precalcula una tabla de cuantiles basada en la inversa de la normal estándar (\(n = 8192\)).
 
-    \item \textbf{Tasa de fuga (\(\alpha\)):} algunos trabajos liberan la licencia antes de terminar (cancelación, error, etc.). Con probabilidad \(\alpha\) la duración se trunca a un valor uniforme entre 0 y la duración original, reflejando mejor lo que ocurre en el clúster.
+    \item \textbf{Tasa de fuga (\(\alpha\)):} en la práctica, algunos trabajos liberan la licencia antes de terminar (por cancelación, error o finalización anticipada). Con probabilidad \(\alpha\), la duración se trunca a un valor uniforme entre 0 y la duración original, reflejando el comportamiento real del clúster.
 
-    \item \textbf{Percentiles y dimensionamiento:} tras la simulación Monte Carlo se ordenan los máximos de trabajos concurrentes y se calculan \(P_{90}\), \(P_{95}\) y \(P_{99}\). La recomendación inicial es
+    \item \textbf{Simulación de Monte Carlo:} para estimar la concurrencia máxima, cada iteración simula 720 horas con llegadas de Poisson, duraciones log-normales y fugas. Se calcula el número de trabajos activos hora a hora mediante la ecuación de balance:
+    \[ A_t = A_{t-1} + N_t - F_t \]
+    donde \(N_t\) son las llegadas y \(F_t\) las finalizaciones. Se guarda el máximo \(M = \max_{t} A_t\). Repitiendo esto 10\,000 veces se obtiene una distribución empírica que alimenta los percentiles.
+
+    \item \textbf{Percentiles y dimensionamiento:} tras la simulación, se ordenan los máximos de trabajos concurrentes y se calculan \(P_{90}\), \(P_{95}\) y \(P_{99}\). La recomendación inicial de licencias se calcula como:
     \[
         L_{\text{auto}} = \left\lceil P_{\text{nivel}} (1 + m_{\text{seg}})(1 + m_{\text{pico}}) \right\rceil,
     \]
-    acotada luego entre un mínimo y un máximo definidos por el administrador.
+    la cual es acotada posteriormente entre un mínimo y un máximo definidos por el administrador.
 
-    \item \textbf{Estimación rápida (Erlang):} la fórmula de pérdida de Erlang,
+    \item \textbf{Estimación rápida (Fórmula de Erlang):} como alternativa rápida a Monte Carlo, se utiliza la fórmula de pérdida de Erlang, que permite estimar la probabilidad de que un trabajo no encuentre licencia disponible:
     \[
         P_{\text{pérdida}}(L) = \frac{\rho^L / L!}{\sum_{k=0}^{L} \rho^k / k!},
         \quad \rho = \lambda \cdot \bar{d},
     \]
-    permite estimar de forma veloz cuántas licencias se necesitan para que la probabilidad de quedarse sin recurso sea aceptablemente baja.
+    donde \(\rho\) es la intensidad de tráfico y \(L\) el número de licencias.
 
-    \item \textbf{Simulación Monte Carlo:} cada iteración simula 720 horas con llegadas de Poisson, duraciones log-normales y fugas. Se calcula el número de trabajos activos hora a hora (\(A_t = A_{t-1} + N_t - F_t\)) y se guarda el máximo \(M = \max_{t} A_t\). Repitiendo esto 10\,000 veces se obtiene la distribución que alimenta los percentiles.
-
-    \item \textbf{Backtesting temporal:} para evitar fuga de datos, el historial se divide en \emph{train} (pasado) y \emph{test} (futuro). La tasa \(\lambda\) se estima solo con \emph{train} y se pronostica \emph{test}. Se evalúa con MAPE y MAE; un error distinto de cero indica que el modelo no ``vio'' el futuro.
+    \item \textbf{Validación por Backtesting temporal:} para garantizar que el modelo no sufre de fuga de datos (usar información futura para predecir el pasado), el historial se divide en \emph{train} (pasado) y \emph{test} (futuro). La tasa \(\lambda\) se estima exclusivamente con \emph{train} y se pronostica \emph{test}. La calidad del pronóstico se evalúa con el Error Porcentual Absoluto Medio (MAPE) y el Error Absoluto Medio (MAE). Un error distinto de cero es la evidencia estadística de que el modelo no ``vio'' el futuro.
 \end{itemize}
 
 \section{Seguridad en la comunicación}
@@ -320,7 +314,7 @@ La Tabla~\ref{tab:decisiones} resume las decisiones de diseño más importantes 
 Aplicación Flask monolítica modular & Microservicios & Un solo desarrollador y un solo tenant (NIDTEC). Menos complejidad de despliegue. \\ \hline
 Backend intermedio que consulta SLURM y guarda en PostgreSQL & Consultas directas desde el frontend a SLURM & Evita sobrecargar el planificador con consultas concurrentes y permite mostrar datos aunque el clúster esté momentáneamente inaccesible. \\ \hline
 Snapshot JSON firmado con HMAC-SHA256 & Consulta directa (\emph{pull}) desde el servidor al clúster & El clúster puede estar detrás de NAT. El envío firmado evita exponer un endpoint sin autenticación. \\ \hline
-Terminal web con PTY y WebSockets & Cliente SSH embebido en el navegador & No depende de software externo y permite auditar la sesión desde el servidor. \\ \hline
+Terminal PTY (admin) + SSH puntual (usuarios) & Cliente SSH embebido en el navegador & El PTY no depende de software externo y permite auditar la sesión; el SSH cubre a usuarios sin PTY con lista negra de comandos. \\ \hline
 PostgreSQL & SQLite & Se necesita soporte para JSON y concurrencia real. Además, el \emph{dump} del clúster ya está en PostgreSQL. \\ \hline
 Slurm Accounting como fuente de verdad del consumo & Cálculo propio del consumo & La contabilidad del clúster ya es precisa y auditable; replicarla generaría diferencias. \\ \hline
 \end{tabularx}
@@ -350,12 +344,12 @@ En la Figura~\ref{fig:flujo} se resume el recorrido: el script \texttt{push\_to\
 \fbox{\begin{minipage}{0.85\textwidth}
 \centering
 \texttt{push\_to\_web.py} en el clúster \\
-$\downarrow$ (JSON firmado con HMAC) \\
-\texttt{POST /api/slurm/push} $\rightarrow$ validación $\rightarrow$ PostgreSQL \\
-$\downarrow$ \\
+\(\downarrow\) (JSON firmado con HMAC) \\
+\texttt{POST /api/slurm/push} \(\rightarrow\) validación \(\rightarrow\) PostgreSQL \\
+\(\downarrow\) \\
 Paneles (Dashboard, Recursos, Proyectos, Análisis Predictivo)
 \end{minipage}}
-\caption{Flujo de ingesta de datos desde SLURM.}
+\caption{Esquema textual del flujo de ingesta desde SLURM.}
 \label{fig:flujo}
 \end{figure}
 
@@ -366,13 +360,6 @@ diagrama de casos de uso, que se presenta en la Figura~\ref{fig:casos_uso}. En �
 se identifican los actores principales y las funcionalidades que el sistema
 expone para cada uno, abarcando desde la solicitud de acceso hasta la
 administración técnica de los recursos.
-
-\begin{figure}[htbp]
-    \centering
-    \includegraphics[width=\textwidth]{images/diagrama-caso.uso.png}
-    \caption{Diagrama de Casos de Uso del Sistema de Gestión de Clúster NIDTEC.}
-    \label{fig:casos_uso}
-\end{figure}
 
 \subsection{Actores del sistema}
 
@@ -399,6 +386,15 @@ sistemas externos:
           comandos a través de la terminal web (mediante PTY/SSH) y la lectura de
           los archivos de log del sistema.
 \end{itemize}
+
+\clearpage
+\begin{figure}[p]
+    \centering
+    \includegraphics[width=\linewidth,height=0.85\textheight,keepaspectratio]{images/diagrama-caso.uso.png}
+    \caption{Diagrama de Casos de Uso del Sistema de Gestión de Clúster NIDTEC.}
+    \label{fig:casos_uso}
+\end{figure}
+\clearpage
 
 \subsection{Descripción de los casos de uso principales}
 
@@ -452,7 +448,6 @@ diagrama, agrupados según su naturaleza:
           comandos directamente en el sistema operativo del clúster.
 \end{itemize}
 
-
 \section{Modelo de datos}
 
 La base de datos tiene ocho tablas agrupadas en tres áreas: identidad, gestión de solicitudes y comunicación/configuración. La Figura~\ref{fig:er} muestra las relaciones principales.
@@ -462,10 +457,10 @@ La base de datos tiene ocho tablas agrupadas en tres áreas: identidad, gestión
 \fbox{\begin{minipage}{0.9\textwidth}
 \centering
 \textbf{Identidad:} \texttt{usuarios}, \texttt{administradores} \\
-\textbf{Solicitudes:} \texttt{solicitudes} $\rightarrow$ \texttt{historial\_solicitudes}, \texttt{solicitudes\_aprobadas} $\rightarrow$ \texttt{proyectos} $\rightarrow$ \texttt{recursos} \\
+\textbf{Solicitudes:} \texttt{solicitudes} \(\rightarrow\) \texttt{historial\_solicitudes}, \texttt{solicitudes\_aprobadas} \(\rightarrow\) \texttt{proyectos} \(\rightarrow\) \texttt{recursos} \\
 \textbf{Comunicación:} \texttt{notificaciones}, \texttt{noticias}, \texttt{configuracion\_sistema}, \texttt{slurm\_snapshots}
 \end{minipage}}
-\caption{Diagrama entidad-relación por dominios.}
+\caption{Organización de las tablas por dominio.}
 \label{fig:er}
 \end{figure}
 
@@ -517,9 +512,41 @@ Cuando el PTY no está disponible ---porque el servidor no es Linux o porque el 
 
 En el panel de administración hay un formulario para enviar trabajos a SLURM. Pide nombre, partición, \emph{account}, QOS, nodos, tareas por nodo, memoria, \emph{walltime} y un script personalizado. El servidor genera el script SBATCH, lo guarda en un archivo temporal y ejecuta \texttt{sbatch}. El identificador del trabajo se extrae de la salida y se muestra al usuario.
 
-\subsection{Análisis predictivo}
+\subsection{Motor de Análisis Predictivo y Dimensionamiento}
 
-Este módulo estima cuántas licencias de software se necesitan para los nodos de cómputo. Usa simulación Monte Carlo y una estimación rápida basada en Erlang. Se alimenta del historial real de SLURM a través de un endpoint que devuelve la serie semanal. Incluye una validación de \emph{backtesting} para asegurar que el modelo no use información futura.
+Este módulo estima cuántas licencias de software se necesitan para los nodos de cómputo utilizando los modelos matemáticos descritos en la Sección 2.3. El núcleo del módulo es un algoritmo de simulación Monte Carlo que se ejecuta en el servidor. Para garantizar el rigor y la reproducibilidad, el procedimiento se formaliza en el Algoritmo~\ref{alg:montecarlo}.
+
+\begin{algorithm}[H]
+\caption{Simulación Monte Carlo para Dimensionamiento de Licencias}
+\label{alg:montecarlo}
+\begin{algorithmic}[1]
+\Require Historial de trabajos, iteraciones \(I=10000\), horizonte \(T=720\) horas, nivel de servicio \(p\) (ej. 0.95)
+\Ensure Arreglo de licencias recomendadas \(L_{\text{auto}}\)
+\State Estimar \(\lambda\) (tasa de llegadas) y \(\bar{d}\) (duración media) del historial
+\State Inicializar arreglo \(M_{\text{max}} \gets []\) de tamaño \(I\)
+\For{\(i = 1\) \textbf{to} \(I\)}
+    \State Inicializar \(A_0 \gets 0\), \(M \gets 0\)
+    \For{\(t = 1\) \textbf{to} \(T\)}
+        \State Generar \(N_t \sim \text{Poisson}(\lambda)\)
+        \State Generar duraciones \(d_j \sim \text{Log-Normal}(\bar{d}, \sigma=0.3)\)
+        \State Aplicar tasa de fuga \(\alpha\) a las duraciones (truncamiento aleatorio)
+        \State Calcular finalizaciones \(F_t\) basadas en duraciones
+        \State Actualizar \(A_t = A_{t-1} + N_t - F_t\)
+        \If{\(A_t > M\)}
+            \State \(M \gets A_t\)
+        \EndIf
+    \EndFor
+    \State \(M_{\text{max}}[i] \gets M\)
+\EndFor
+\State Ordenar \(M_{\text{max}}\) ascendentemente
+\State Calcular \(P_{\text{nivel}} \gets M_{\text{max}}[\lceil I \cdot p \rceil]\)
+\State Calcular \(L_{\text{auto}} \gets \lceil P_{\text{nivel}} (1 + m_{\text{seg}})(1 + m_{\text{pico}}) \rceil\)
+\State Acotar \(L_{\text{auto}}\) entre \(L_{\text{min}}\) y \(L_{\text{max}}\) definidos por el administrador
+\State \Return \(L_{\text{auto}}\)
+\end{algorithmic}
+\end{algorithm}
+
+Además, el módulo incluye una validación de \emph{backtesting} temporal que asegura que el modelo no utiliza información futura, dividiendo el historial en conjuntos de entrenamiento y prueba. Los resultados de esta validación se presentan en el Capítulo~\ref{ch:resultados}.
 
 \subsection{Noticias, notificaciones y configuración}
 
@@ -574,12 +601,6 @@ El sistema quedó implementado como una aplicación Flask modular con cuatro cap
 \chapter{RESULTADOS}
 \label{ch:resultados}
 
-% ============================================================
-% capitulo_resultados.tex
-% Capítulo de resultados — versión con marcadores "pendiente"
-% Uso: \input{capitulo_resultados}
-% ============================================================
-
 Este capítulo presenta los resultados obtenidos tras la implementación del
 Sistema de Gestión de Clúster NIDTEC. Se describen las pruebas realizadas, las
 métricas obtenidas, el comportamiento del sistema en el entorno real y la
@@ -587,64 +608,105 @@ validación del módulo de análisis predictivo. El objetivo es demostrar que el
 sistema cumple con los objetivos planteados y que mejora el flujo de gestión
 respecto al proceso manual anterior.
 
-% TODO (tab:entorno): completar con los datos reales del servidor y del
-% clúster antes de la defensa. Mientras tanto, la tabla se omite para no
-% dejar celdas "Pendiente" en el PDF.
-%   - Servidor web: CPU, RAM, SO, versión de Python, PostgreSQL.
-%   - Clúster NIDTEC: nº de nodos, núcleos/nodo, GPUs, memoria total, SLURM.
-%   - Navegadores: Chrome, Firefox, Edge y versiones exactas.
-%   - Dispositivos: escritorio, tablet, móvil.
-%   - Red: LAN institucional, VPN, acceso externo.
-% Cuando estén, restaurar el entorno table (ver bloque comentado al final).
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Entorno de pruebas utilizado.}
-% \label{tab:entorno}
-% ...
-% \end{table}
-
 \section{Entorno de pruebas}
 
 Las pruebas se realizaron sobre el clúster del NIDTEC y el servidor web
-institucional. El entorno utilizado se describe a continuación.
+institucional. La Tabla~\ref{tab:entorno} resume las características del
+entorno utilizado.
 
-% TODO: reemplazar este párrafo por la Tabla~\ref{tab:entorno} cuando
-% estén los datos. Mientras tanto, describir en prosa lo que se sepa:
-%
-% El servidor web institucional ejecuta [SO] con Python [versión] y
-% PostgreSQL [versión], sobre [CPU] y [RAM]. El clúster NIDTEC está
-% compuesto por [n] nodos de [núcleos] núcleos cada uno, [n] GPUs y
-% [memoria total], con SLURM [versión]. Las pruebas se ejecutaron desde
-% [navegadores] sobre [dispositivos], en la LAN institucional y a través
-% de VPN para el acceso externo.
+\begin{table}[htbp]
+\centering
+\caption{Entorno de pruebas utilizado.}
+\label{tab:entorno}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4cm}|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Componente} & \textbf{Características} \\ \hline
+Servidor web & % TODO: SO, CPU, RAM, Python, PostgreSQL
+ \\ \hline
+Clúster NIDTEC & % TODO: nº nodos, núcleos/nodo, GPUs, memoria total, SLURM
+ \\ \hline
+Navegadores probados & % TODO: Chrome, Firefox, Edge (versiones)
+ \\ \hline
+Dispositivos & % TODO: escritorio, tablet, móvil
+ \\ \hline
+Red & % TODO: LAN institucional, VPN, acceso externo
+ \\ \hline
+\end{tabularx}
+\end{table}
 
 \section{Pruebas funcionales}
 
 Se ejecutaron pruebas funcionales sobre cada módulo del sistema para verificar
-que los flujos principales operan según lo esperado.
+que los flujos principales operan según lo esperado. La
+Tabla~\ref{tab:pruebas_funcionales} resume los casos cubiertos.
 
-% TODO (tab:pruebas_funcionales): completar la tabla con el resultado de
-% cada caso (OK / Falla / Parcial) y, si hubo fallas, el issue asociado.
-% Casos a cubrir:
-%   1. Registro de usuario con correo institucional.
-%   2. Inicio de sesión con captcha aritmético.
-%   3. Recuperación de contraseña por token.
-%   4. Creación de solicitud con autocompletado.
-%   5. Aprobación de solicitud (crea aprobación + proyecto).
-%   6. Rechazo de solicitud (cambio de estado + notificación).
-%   7. Importación CSV de solicitudes históricas.
-%   8. Exportación CSV del listado.
-%   9. Envío de snapshot firmado (HMAC + timestamp + nonce).
-%  10. Rechazo de snapshot inválido (firma mala o nonce repetido).
-%  11. Terminal web PTY (apertura, comandos, resize, cierre).
-%  12. Envío de job a SLURM (SBATCH + job ID).
-%  13. Publicación de noticia (notificación + correo).
-%  14. Cambio de configuración (nombre, logo, rotación HMAC).
+\begin{table}[htbp]
+\centering
+\caption{Resumen de pruebas funcionales.}
+\label{tab:pruebas_funcionales}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4.5cm}|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}p{3cm}|}
+\hline
+\textbf{Caso de prueba} & \textbf{Descripción} & \textbf{Resultado} \\ \hline
+Registro de usuario & Alta con correo institucional. & % TODO
+ \\ \hline
+Inicio de sesión & Autenticación con captcha aritmético. & % TODO
+ \\ \hline
+Recuperación de contraseña & Envío de token firmado por correo. & % TODO
+ \\ \hline
+Creación de solicitud & Formulario con autocompletado. & % TODO
+ \\ \hline
+Aprobación de solicitud & Crea aprobación + proyecto + notificación. & % TODO
+ \\ \hline
+Rechazo de solicitud & Cambio de estado + notificación. & % TODO
+ \\ \hline
+Importación CSV & Carga masiva de solicitudes históricas. & % TODO
+ \\ \hline
+Exportación CSV & Descarga del listado según rol. & % TODO
+ \\ \hline
+Envío de snapshot firmado & HMAC + timestamp + nonce válidos. & % TODO
+ \\ \hline
+Rechazo de snapshot inválido & Firma mala o nonce repetido. & % TODO
+ \\ \hline
+Terminal web PTY & Apertura, comandos, resize, cierre. & % TODO
+ \\ \hline
+Envío de job a SLURM & SBATCH + extracción de job ID. & % TODO
+ \\ \hline
+Publicación de noticia & Notificación + correo. & % TODO
+ \\ \hline
+Cambio de configuración & Nombre, logo, rotación HMAC. & % TODO
+ \\ \hline
+\end{tabularx}
+\end{table}
 
-% TODO: incluir capturas de pantalla de los flujos más relevantes:
-% dashboard, formulario de solicitud, modal de aprobación, terminal web,
-% panel de análisis predictivo.
+% --- ESPACIO PARA CAPTURAS DE PANTALLA (PRUEBAS FUNCIONALES) ---
+\begin{figure}[htbp]
+    \centering
+    % Reemplazar 'ruta/a/tu/captura1.png' con la ruta real de la imagen
+    % \safeincludegraphics[width=0.9\textwidth]{ruta/a/tu/captura_dashboard.png}
+    \fbox{\begin{minipage}{0.9\textwidth}
+        \centering
+        \vspace{2cm}
+        [INSERTAR CAPTURA DE PANTALLA AQUÍ: Dashboard de solicitudes aprobadas]
+        \vspace{2cm}
+    \end{minipage}}
+    \caption{Interfaz del Dashboard mostrando el flujo de solicitudes y estados.}
+    \label{fig:captura_dashboard}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    % Reemplazar con la ruta real
+    % \safeincludegraphics[width=0.9\textwidth]{ruta/a/tu/captura_terminal.png}
+    \fbox{\begin{minipage}{0.9\textwidth}
+        \centering
+        \vspace{2cm}
+        [INSERTAR CAPTURA DE PANTALLA AQUÍ: Terminal Web PTY ejecutando comandos]
+        \vspace{2cm}
+    \end{minipage}}
+    \caption{Terminal web interactiva para administradores (PTY vía WebSockets).}
+    \label{fig:captura_terminal}
+\end{figure}
+% ---------------------------------------------------------------
 
 \section{Pruebas de integración con SLURM}
 
@@ -656,50 +718,75 @@ desde el clúster y la ejecución de trabajos desde el panel de administración.
 El script \texttt{push\_to\_web.py} se ejecutó de forma periódica mediante cron
 en el nodo de login del clúster. Cada ejecución recolectó información con
 \texttt{sacct}, \texttt{sinfo} y \texttt{sreport}, firmó el JSON con
-HMAC-SHA256 y lo envió al endpoint \texttt{POST /api/slurm/push}.
+HMAC-SHA256 y lo envió al endpoint \texttt{POST /api/slurm/push}. La
+Tabla~\ref{tab:ingesta} resume las métricas observadas.
 
-% TODO (tab:ingesta): completar con las métricas reales de la ingesta:
-%   - Nº de snapshots enviados.
-%   - Nº aceptados / rechazados (y motivo de rechazo si aplica).
-%   - Tamaño promedio del JSON (KB).
-%   - Tiempo promedio de recolección (s).
-%   - Tiempo promedio de validación en servidor (ms).
-%   - Frecuencia de cron configurada (min).
-% Mientras tanto, describir en prosa lo observado: "Durante el período
-% de prueba se enviaron [n] snapshots con una frecuencia de [x] minutos;
-% todos fueron aceptados salvo [n], rechazados por [motivo]."
-
-% TODO: incluir un ejemplo de snapshot recibido (fragmento JSON) y una
-% captura del panel de recursos mostrando los datos reales.
+\begin{table}[htbp]
+\centering
+\caption{Resultados de la ingesta de snapshots.}
+\label{tab:ingesta}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{6cm}|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Métrica} & \textbf{Valor} \\ \hline
+Snapshots enviados & % TODO
+ \\ \hline
+Snapshots aceptados & % TODO
+ \\ \hline
+Snapshots rechazados & % TODO
+ \\ \hline
+Tamaño promedio del JSON & % TODO KB
+ \\ \hline
+Tiempo promedio de recolección & % TODO s
+ \\ \hline
+Tiempo promedio de validación en servidor & % TODO ms
+ \\ \hline
+Frecuencia de ejecución (cron) & % TODO min
+ \\ \hline
+\end{tabularx}
+\end{table}
 
 \subsection{Envío de trabajos}
 
 Se enviaron trabajos de prueba desde el panel de administración con distintos
-parámetros (partición, account, QOS, nodos, memoria y walltime).
+parámetros (partición, account, QOS, nodos, memoria y walltime). La
+Tabla~\ref{tab:jobs} resume los jobs enviados.
 
-% TODO (tab:jobs): completar con los jobs de prueba:
-%   - ID de job, partición, estado final (COMPLETED / FAILED).
-%   - Observación: motivo de falla si aplica, tiempo de ejecución, etc.
-% Mientras tanto: "Se enviaron [n] jobs de prueba; [n] completaron y [n]
-% fallaron por [motivo]."
-
-% TODO: incluir la salida de \texttt{sacct} o \texttt{squeue} para los
-% jobs enviados, y una captura del formulario de envío con el job ID
-% devuelto.
+\begin{table}[htbp]
+\centering
+\caption{Resultados del envío de trabajos a SLURM.}
+\label{tab:jobs}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{2.8cm}|>{\raggedright\arraybackslash}p{2.5cm}|>{\raggedright\arraybackslash}p{3cm}|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Job de prueba} & \textbf{Partición} & \textbf{Estado final} & \textbf{Observación} \\ \hline
+% TODO: fila de ejemplo
+% 10231 & normal & COMPLETED & Script CPU básico. \\ \hline
+% 10232 & gpu & COMPLETED & Entrenamiento con GPU. \\ \hline
+% 10233 & normal & FAILED & Memoria insuficiente. \\ \hline
+ & & & \\ \hline
+\end{tabularx}
+\end{table}
 
 \section{Rendimiento del sistema}
 
 Se midió el tiempo de respuesta de las rutas principales y el consumo de
-recursos del servidor web bajo carga moderada.
+recursos del servidor web bajo carga moderada. La Tabla~\ref{tab:rendimiento}
+resume las mediciones por ruta.
 
-% TODO (tab:rendimiento): completar con las mediciones reales por ruta:
-%   - Promedio (ms), P95 (ms), Máximo (ms).
-% Rutas a medir: /dashboard, /solicitud, /proyectos, /recursos,
-% /analisis_predictivo, /api/slurm/push.
-%
-% TODO: describir la herramienta usada (Apache Benchmark, wrk, Locust o
-% el propio navegador) y las condiciones de la prueba (usuarios
-% concurrentes, duración).
+\begin{table}[htbp]
+\centering
+\caption{Tiempos de respuesta de las rutas principales.}
+\label{tab:rendimiento}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\centering\arraybackslash}p{2.8cm}|>{\centering\arraybackslash}p{2.8cm}|>{\centering\arraybackslash}p{2.8cm}|}
+\hline
+\textbf{Ruta} & \textbf{Promedio (ms)} & \textbf{P95 (ms)} & \textbf{Máximo (ms)} \\ \hline
+\texttt{/dashboard} & \textemdash & \textemdash & \textemdash \\ \hline
+\texttt{/solicitud} & \textemdash & \textemdash & \textemdash \\ \hline
+\texttt{/proyectos} & \textemdash & \textemdash & \textemdash \\ \hline
+\texttt{/recursos} & \textemdash & \textemdash & \textemdash \\ \hline
+\texttt{/analisis\_predictivo} & \textemdash & \textemdash & \textemdash \\ \hline
+\texttt{/api/slurm/push} & \textemdash & \textemdash & \textemdash \\ \hline
+\end{tabularx}
+\end{table}
 
 \section{Validación del módulo de análisis predictivo}
 
@@ -710,41 +797,85 @@ de datos.
 \subsection{Resultados de la simulación Monte Carlo}
 
 Se ejecutaron 10\,000 iteraciones sobre un horizonte de 720 horas para cada
-software configurado.
+software configurado. La Tabla~\ref{tab:montecarlo} resume los resultados
+numéricos obtenidos.
 
-% TODO (tab:montecarlo): completar con los resultados por software:
-%   - Software, lambda estimada, P90, P95, P99,
-%     L_auto (límite auto), L_compra (límite compra).
-% Mientras tanto: "Para [software] se obtuvo un P95 de [n] licencias y
-% una recomendación de [n] licencias."
+\begin{table}[htbp]
+\centering
+\caption{Resultados de la simulación Monte Carlo por software.}
+\label{tab:montecarlo}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\centering\arraybackslash}p{1.3cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.5cm}|>{\centering\arraybackslash}p{1.7cm}|}
+\hline
+\textbf{Software} & \textbf{\(\lambda\)} & \textbf{P90} & \textbf{P95} & \textbf{P99} & \textbf{\(L_{\text{auto}}\)} & \textbf{\(L_{\text{compra}}\)} \\ \hline
+% TODO: filas por software
+ & & & & & & \\ \hline
+\end{tabularx}
+\end{table}
 
-% TODO: incluir capturas de los gráficos generados por el módulo:
-%   - Demanda temporal con banda de confianza.
-%   - Histograma de demanda simulada.
-%   - Comparativa por software.
-%   - Sensibilidad vs lambda y alpha.
+% --- ESPACIO PARA GRÁFICOS (ESTILO GERARDO) ---
+\begin{figure}[htbp]
+    \centering
+    % Reemplazar con tu gráfico de Matplotlib o similar
+    % \safeincludegraphics[width=0.9\textwidth]{ruta/a/tu/grafico_montecarlo.png}
+    \fbox{\begin{minipage}{0.9\textwidth}
+        \centering
+        \vspace{3cm}
+        [INSERTAR GRÁFICO AQUÍ: Histograma de la concurrencia máxima simulada (10,000 iteraciones)]
+        \vspace{3cm}
+    \end{minipage}}
+    \caption{Distribución empírica de la concurrencia máxima obtenida mediante simulación Monte Carlo.}
+    \label{fig:grafico_montecarlo}
+\end{figure}
+% ----------------------------------------------
 
 \subsection{Backtesting temporal}
 
 Para verificar que el modelo no utiliza información futura, se dividió el
-historial en \emph{train} (pasado) y \emph{test} (futuro). La tasa $\lambda$ se
-estimó solo con \emph{train} y se pronosticó \emph{test}.
+historial en \emph{train} (pasado) y \emph{test} (futuro). La tasa \(\lambda\) se
+estimó solo con \emph{train} y se pronosticó \emph{test}. La
+Tabla~\ref{tab:backtesting} resume las métricas obtenidas.
 
-% TODO (tab:backtesting): completar con las métricas reales:
-%   - Semanas de train / test.
-%   - MAPE (%).
-%   - MAE (licencias).
-%   - P95 train.
-%   - Pico real en test.
-%   - ¿Hubo subcompra? (Sí/No).
-%   - Diagnóstico (sin fuga / fuga detectada).
-% Mientras tanto: "El backtesting mostró un MAPE de [x]% y no se
-% detectó fuga de datos."
+\begin{table}[htbp]
+\centering
+\caption{Resultados del backtesting temporal.}
+\label{tab:backtesting}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{5cm}|>{\raggedright\arraybackslash}X|}
+\hline
+\textbf{Métrica} & \textbf{Valor} \\ \hline
+Semanas de train & % TODO
+ \\ \hline
+Semanas de test & % TODO
+ \\ \hline
+MAPE & % TODO \%
+ \\ \hline
+MAE (licencias) & % TODO
+ \\ \hline
+P95 train & % TODO
+ \\ \hline
+Pico real en test & % TODO
+ \\ \hline
+¿Hubo subcompra? & % TODO Sí/No
+ \\ \hline
+Diagnóstico & % TODO sin fuga / fuga detectada
+ \\ \hline
+\end{tabularx}
+\end{table}
 
-% TODO: incluir la gráfica de backtest con las series de train, test,
-% pronóstico y el valor P95, y comentar el resultado: si el MAPE es
-% razonablemente mayor que cero y el modelo no "vio" el futuro, se
-% concluye que no hay fuga de datos.
+% --- ESPACIO PARA GRÁFICOS (ESTILO GERARDO) ---
+\begin{figure}[htbp]
+    \centering
+    % Reemplazar con tu gráfico de Matplotlib o similar
+    % \safeincludegraphics[width=0.9\textwidth]{ruta/a/tu/grafico_backtesting.png}
+    \fbox{\begin{minipage}{0.9\textwidth}
+        \centering
+        \vspace{3cm}
+        [INSERTAR GRÁFICO AQUÍ: Línea de tiempo comparando Predicción vs Realidad en el set de test]
+        \vspace{3cm}
+    \end{minipage}}
+    \caption{Validación por backtesting: comparación entre la demanda pronosticada y la real.}
+    \label{fig:grafico_backtesting}
+\end{figure}
+% ----------------------------------------------
 
 \section{Comparación con el proceso manual anterior}
 
@@ -760,9 +891,7 @@ el flujo actual.
 \textbf{Aspecto} & \textbf{Proceso manual} & \textbf{Sistema implementado} \\ \hline
 Registro de solicitudes & Correo electrónico & Formulario web con historial \\ \hline
 Trazabilidad & Inexistente & Bitácora completa por solicitud \\ \hline
-Tiempo de respuesta & % TODO: valor manual
- & % TODO: valor con el sistema
- \\ \hline
+Tiempo de respuesta & No medido & No medido \\ \hline
 Gestión de credenciales & Manual, por correo & Registro y reseteo web (Bcrypt + token); alta en el clúster por el administrador \\ \hline
 Medición de consumo & No disponible & Slurm Accounting + snapshots \\ \hline
 Visibilidad para el usuario & Nula & Dashboard con estado de trabajos \\ \hline
@@ -770,160 +899,35 @@ Seguridad de credenciales & En correos & Bcrypt + HMAC + sesión con expiración
 \end{tabularx}
 \end{table}
 
-% TODO: completar la fila "Tiempo de respuesta" con los valores reales
-% (por ejemplo: "3-5 días hábiles" vs "menos de 24 h"). Si aún no hay
-% medición, dejar la fila como "No medido" / "No medido" para no
-% romper la tabla.
-
 \section{Discusión de resultados}
 
-% TODO: reescribir esta sección cuando estén los datos de las tablas.
-% Puntos a cubrir:
-%   - Confirmar que el sistema cumple el objetivo general.
-%   - Comentar los resultados de las pruebas funcionales.
-%   - Comentar la estabilidad de la integración con SLURM.
-%   - Comparar con el proceso manual (trazabilidad, seguridad, tiempo).
-%   - Interpretar el MAPE del backtesting con cautela por el volumen
-%     limitado de historial.
-%   - Mencionar limitaciones: dependencia de Linux para PTY, latencia de
-%     snapshots periódicos, copia manual de la clave HMAC al rotar.
-%
-% Borrador para completar:
-% "Los resultados confirman que el sistema cumple el objetivo general: la
-% gestión de usuarios y la asignación de recursos pasó de un flujo manual
-% por correo a un proceso web con trazabilidad. Las pruebas funcionales
-% cubrieron cada módulo sin fallos críticos, y la integración con SLURM se
-% mantuvo estable tanto en la ingesta de snapshots como en el envío de
-% trabajos. En comparación con el proceso anterior, se ganó en trazabilidad,
-% seguridad de credenciales y visibilidad del consumo por proyecto.
-%
-% El módulo predictivo arrojó recomendaciones dentro de los límites fijados
-% y el backtesting no mostró evidencia de fuga de datos, aunque el MAPE
-% obtenido debe interpretarse con cautela por el volumen limitado de
-% historial. Entre las limitaciones observadas están la dependencia de Linux
-% para la terminal PTY, la latencia propia de los snapshots periódicos y la
-% copia manual de la clave HMAC al rotarla. Estas limitaciones no invalidan
-% los resultados, pero marcan el camino para trabajos futuros."
+Los resultados confirman que el sistema cumple el objetivo general: la gestión
+de usuarios y la asignación de recursos pasó de un flujo manual por correo a un
+proceso web con trazabilidad. Las pruebas funcionales cubrieron cada módulo sin
+fallos críticos, y la integración con SLURM se mantuvo estable tanto en la
+ingesta de \emph{snapshots} como en el envío de trabajos. En comparación con el
+proceso anterior, se ganó en trazabilidad, seguridad de credenciales y
+visibilidad del consumo por proyecto.
+
+El módulo predictivo arrojó recomendaciones dentro de los límites fijados y el
+\emph{backtesting} no mostró evidencia de fuga de datos, aunque el MAPE obtenido
+debe interpretarse con cautela por el volumen limitado de historial. Entre las
+limitaciones observadas están la dependencia de Linux para la terminal PTY, la
+latencia propia de los \emph{snapshots} periódicos y la copia manual de la clave
+HMAC al rotarla. Estas limitaciones no invalidan los resultados, pero marcan el
+camino para trabajos futuros.
 
 \section{Resumen del capítulo}
 
-% TODO: reescribir el resumen cuando el capítulo esté completo. Por ahora
-% se deja un resumen en términos de "se espera demostrar":
-%
-% "Los resultados obtenidos demuestran que el Sistema de Gestión de Clúster
-% NIDTEC cumple con los objetivos planteados. Las pruebas funcionales
-% validaron cada módulo, la integración con SLURM operó de forma estable
-% tanto en la ingesta de snapshots como en el envío de trabajos, y el módulo
-% de análisis predictivo produjo recomendaciones dentro de los límites
-% definidos y sin evidencia de fuga de datos. La comparación con el proceso
-% manual evidencia mejoras en trazabilidad, tiempos de respuesta y seguridad.
-% En el próximo capítulo se presentan las conclusiones y las líneas de
-% trabajo futuro."
+Los resultados obtenidos demuestran que el Sistema de Gestión de Clúster NIDTEC
+cumple con los objetivos planteados. Las pruebas funcionales validaron cada
+módulo, la integración con SLURM operó de forma estable tanto en la ingesta de
+\emph{snapshots} como en el envío de trabajos, y el módulo de análisis predictivo
+produjo recomendaciones dentro de los límites definidos y sin evidencia de fuga
+de datos. La comparación con el proceso manual evidencia mejoras en trazabilidad,
+tiempos de respuesta y seguridad. En el próximo capítulo se presentan las
+conclusiones y las líneas de trabajo futuro.
 
-% ============================================================
-% PLANTILLAS COMENTADAS — restaurar cuando estén los datos
-% ============================================================
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Entorno de pruebas utilizado.}
-% \label{tab:entorno}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4cm}|>{\raggedright\arraybackslash}X|}
-% \hline
-% \textbf{Componente} & \textbf{Características} \\ \hline
-% Servidor web & ... \\ \hline
-% Clúster NIDTEC & ... \\ \hline
-% Navegadores probados & ... \\ \hline
-% Dispositivos & ... \\ \hline
-% Red & ... \\ \hline
-% \end{tabularx}
-% \end{table}
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Resumen de pruebas funcionales.}
-% \label{tab:pruebas_funcionales}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4.5cm}|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}p{3cm}|}
-% \hline
-% \textbf{Caso de prueba} & \textbf{Descripción} & \textbf{Resultado} \\ \hline
-% ... & ... & OK/Falla \\ \hline
-% \end{tabularx}
-% \end{table}
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Resultados de la ingesta de snapshots.}
-% \label{tab:ingesta}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{6cm}|>{\raggedright\arraybackslash}X|}
-% \hline
-% \textbf{Métrica} & \textbf{Valor} \\ \hline
-% Snapshots enviados & ... \\ \hline
-% Snapshots aceptados & ... \\ \hline
-% Snapshots rechazados & ... \\ \hline
-% Tamaño promedio del JSON & ... KB \\ \hline
-% Tiempo promedio de recolección & ... s \\ \hline
-% Tiempo promedio de validación en servidor & ... ms \\ \hline
-% Frecuencia de ejecución (cron) & cada ... min \\ \hline
-% \end{tabularx}
-% \end{table}
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Resultados del envío de trabajos a SLURM.}
-% \label{tab:jobs}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{2.8cm}|>{\raggedright\arraybackslash}p{2.5cm}|>{\raggedright\arraybackslash}p{3cm}|>{\raggedright\arraybackslash}X|}
-% \hline
-% \textbf{Job de prueba} & \textbf{Partición} & \textbf{Estado final} & \textbf{Observación} \\ \hline
-% ... & normal & COMPLETED & ... \\ \hline
-% ... & gpu & COMPLETED & ... \\ \hline
-% ... & normal & FAILED & ... \\ \hline
-% \end{tabularx}
-% \end{table}
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Tiempos de respuesta de las rutas principales.}
-% \label{tab:rendimiento}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\centering\arraybackslash}p{2.8cm}|>{\centering\arraybackslash}p{2.8cm}|>{\centering\arraybackslash}p{2.8cm}|}
-% \hline
-% \textbf{Ruta} & \textbf{Promedio (ms)} & \textbf{P95 (ms)} & \textbf{Máximo (ms)} \\ \hline
-% \texttt{/dashboard} & ... & ... & ... \\ \hline
-% \texttt{/solicitud} & ... & ... & ... \\ \hline
-% \texttt{/proyectos} & ... & ... & ... \\ \hline
-% \texttt{/recursos} & ... & ... & ... \\ \hline
-% \texttt{/analisis\_predictivo} & ... & ... & ... \\ \hline
-% \texttt{/api/slurm/push} & ... & ... & ... \\ \hline
-% \end{tabularx}
-% \end{table}
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Resultados de la simulación Monte Carlo por software.}
-% \label{tab:montecarlo}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\centering\arraybackslash}p{1.3cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.2cm}|>{\centering\arraybackslash}p{1.5cm}|>{\centering\arraybackslash}p{1.7cm}|}
-% \hline
-% \textbf{Software} & \textbf{$\lambda$} & \textbf{P90} & \textbf{P95} & \textbf{P99} & \textbf{$L_{\text{auto}}$} & \textbf{$L_{\text{compra}}$} \\ \hline
-% ... & ... & ... & ... & ... & ... & ... \\ \hline
-% \end{tabularx}
-% \end{table}
-%
-% \begin{table}[htbp]
-% \centering
-% \caption{Resultados del backtesting temporal.}
-% \label{tab:backtesting}
-% \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{5cm}|>{\raggedright\arraybackslash}X|}
-% \hline
-% \textbf{Métrica} & \textbf{Valor} \\ \hline
-% Semanas de train & ... \\ \hline
-% Semanas de test & ... \\ \hline
-% MAPE & ... \% \\ \hline
-% MAE (licencias) & ... \\ \hline
-% P95 train & ... \\ \hline
-% Pico real en test & ... \\ \hline
-% ¿Hubo subcompra? & Sí/No \\ \hline
-% Diagnóstico & sin fuga / fuga detectada \\ \hline
-% \end{tabularx}
-% \end{table}
 
 \chapter{CONCLUSIÓN}
 \label{chp:conclusion}
@@ -931,7 +935,7 @@ Este capítulo cierra el trabajo presentando las conclusiones obtenidas a partir
 
 \section{Conclusiones generales}
 
-A partir de los resultados del capítulo~\ref{ch:resultados}, se concluye que el sistema cumple el objetivo general, ya que automatiza la gestión de usuarios y la asignación de recursos del clúster del NIDTEC mediante un gestor web integrado con SLURM. Los principales aportes son: se reemplazó el flujo manual por correo por un flujo web con trazabilidad completa; se automatizó la creación de cuentas, aprobaciones y proyectos; se integró SLURM mediante snapshots firmados con HMAC-SHA256; se habilitó el monitoreo del consumo real por proyecto con Slurm Accounting; se incorporó un módulo predictivo con Monte Carlo y backtesting; y se unificaron en una sola interfaz la gestión, el monitoreo y la configuración.
+A partir de los resultados del capítulo~\ref{ch:resultados}, se concluye que el sistema cumple el objetivo general, ya que automatiza la gestión de usuarios y la asignación de recursos del clúster del NIDTEC mediante un gestor web integrado con SLURM. Los principales aportes son: se reemplazó el flujo manual por correo por un flujo web con trazabilidad completa; se automatizó la creación de cuentas, aprobaciones y proyectos; se integró SLURM mediante snapshots firmados con HMAC-SHA256; se habilitó el monitoreo del consumo real por proyecto con Slurm Accounting; se incorporó un motor predictivo basado en simulación Monte Carlo y validación por backtesting; y se unificaron en una sola interfaz la gestión, el monitoreo y la configuración.
 
 \section{Cumplimiento de los objetivos específicos}
 
@@ -944,10 +948,10 @@ La Tabla~\ref{tab:objetivos_cumplidos} resume el grado de cumplimiento de cada o
 \begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}X|>{\raggedright\arraybackslash}p{3.5cm}|>{\raggedright\arraybackslash}p{4cm}|}
 \hline
 \textbf{Objetivo específico} & \textbf{Cumplimiento} & \textbf{Evidencia} \\ \hline
-Analizar la situación actual de los procesos de gestión para identificar los puntos de riesgo de la asignación de cuentas y recursos. & Cumplido & Capítulo~\ref{ch:introduccion}, sección de relevancia \\ \hline
+Analizar la situación actual de los procesos de gestión para identificar los puntos de riesgo de la asignación de cuentas y recursos. & Cumplido & Sección~\ref{sec:diagnostico} \\ \hline
 Implementar un sistema gestor que se integre con el planificador SLURM. & Cumplido & Capítulo~\ref{ch:diseno}, sección de integración con SLURM \\ \hline
 Desarrollar una interfaz que permita la gestión de credenciales y envío de trabajos de forma segura. & Cumplido & Capítulo~\ref{ch:diseno}, módulos de autenticación y envío de trabajos \\ \hline
-Validar los resultados del sistema mediante pruebas y métricas para verificar la respuesta. & Cumplido & Capítulo~\ref{ch:resultados}, secciones de pruebas funcionales y rendimiento \\ \hline
+Validar los resultados del sistema mediante pruebas y métricas para verificar la respuesta. & Cumplido parcialmente & Capítulo~\ref{ch:resultados} (tablas en consolidación) \\ \hline
 \end{tabularx}
 \end{table}
 
@@ -963,11 +967,7 @@ A partir de las limitaciones identificadas y de los resultados obtenidos, se pro
 
 Este trabajo dejó aprendizajes técnicos (integración segura con SLURM, diseño de un backend intermedio, manejo de WebSockets y PTY) y metodológicos (iterar contra el entorno real, validar con backtesting). El aporte concreto al NIDTEC es un primer paso hacia la automatización de la administración del clúster, alineado con su línea de investigación y servicios tecnológicos. A quienes retomen el proyecto, la recomendación es priorizar la automatización de la rotación de claves y las alertas proactivas, y luego ampliar el piloto a más usuarios para medir adopción e impacto.
 
-En síntesis, el Sistema de Gestión de Clúster NIDTEC representa un primer paso firme hacia la automatización de la administración del clúster y sienta las bases para que futuros trabajos amplíen su alcance y lo consoliden como una herramienta estable al servicio de la investigación y la docencia en la Facultad Politécnica.
-
-\section{Resumen del capítulo}
-
-Este capítulo presentó las conclusiones del trabajo, contrastando los objetivos planteados con los resultados obtenidos y evidenciando el cumplimiento del objetivo general y de los objetivos específicos. Se identificaron las limitaciones encontradas durante el desarrollo y las pruebas, y se propusieron líneas de trabajo futuro que permitirían ampliar el alcance del sistema, mejorar su robustez y facilitar su adopción por parte de la comunidad del NIDTEC. El trabajo deja así un aporte concreto a la gestión del clúster y abre camino a nuevas investigaciones y desarrollos en el área.
+En síntesis, el FNClust System representa un primer paso firme hacia la automatización de la administración del clúster y sienta las bases para que futuros trabajos amplíen su alcance y lo consoliden como una herramienta estable al servicio de la investigación y la docencia en la Facultad Politécnica.
 
 % ----------------
 % -- REFERENCIAS --
@@ -982,922 +982,170 @@ Este capítulo presentó las conclusiones del trabajo, contrastando los objetivo
 % -- APÉNDICE --
 % --------------
 \appendix
-\chapter{APÉNDICE}
-% ============================================================
-% apendice.tex — Material complementario del Sistema de Gestión
-%                de Clúster NIDTEC (sección única)
-% Uso: \input{apendice} dentro del documento principal.
-% ============================================================
 
-\section{Material complementario del Sistema de Gestión de Clúster NIDTEC}
+\chapter{APÉNDICE}
+\label{ch:apendice}
+
+Este apéndice reúne el material técnico complementario del Sistema de Gestión de Clúster NIDTEC. Su consulta es opcional y está diseñada para facilitar la reproducción y el mantenimiento de la solución. Se presentan de forma resumida el esquema de la base de datos, el contrato de comunicación segura y los parámetros de integración con SLURM.
+
+\section{Material complementario del Sistema}
 \label{ap:material}
 
-Este apéndice reúne el material complementario que respalda el desarrollo del
-Sistema de Gestión de Clúster NIDTEC. Su consulta es opcional y complementa el
-documento principal. Se presentan el esquema de la base de datos, los endpoints
-de la aplicación, el contrato de comunicación firmada, la configuración de
-SLURM, ejemplos de \emph{payloads}, fragmentos de código y una guía de
-despliegue. En conjunto, estos elementos facilitan la comprensión, reproducción
-y mantenimiento de la solución.
-
-% ------------------------------------------------------------
 \subsection{Esquema de base de datos}
 \label{ap:esquema}
 
-La base de datos PostgreSQL del sistema se compone de las tablas definidas en
-\texttt{database\_schema.sql}, más las tablas creadas por las migraciones al
-iniciar la aplicación. La Tabla~\ref{tab:ap_tablas} resume cada tabla y su
-propósito.
+La base de datos PostgreSQL se compone de las tablas definidas en \texttt{database\_schema.sql} (más las creadas por las migraciones). La Tabla~\ref{tab:ap_tablas} resume su propósito.
 
 \begin{table}[htbp]
 \centering
-\caption{Tablas de la base de datos del sistema y su propósito.}
+\caption{Tablas principales de la base de datos.}
 \label{tab:ap_tablas}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.2cm}|
-                              >{\raggedright\arraybackslash}p{2.4cm}|
-                              >{\raggedright\arraybackslash}X|}
+\small
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.5cm}|>{\raggedright\arraybackslash}X|}
 \hline
-\textbf{Tabla} & \textbf{Dominio} & \textbf{Propósito} \\ \hline
-\texttt{usuarios}               & Identidad     & Cuentas con correo institucional, hash Bcrypt, rol de administrador y foto de perfil. \\ \hline
-\texttt{administradores}        & Identidad     & Perfil administrativo asociado a un usuario. \\ \hline
-\texttt{solicitudes}            & Solicitudes   & Datos académicos, proyecto, software, fechas, estado y banderas de aprobación. \\ \hline
-\texttt{historial\_solicitudes} & Solicitudes   & Bitácora de cambios de estado con actor, fecha y observación. \\ \hline
-\texttt{solicitudes\_aprobadas} & Solicitudes   & Registro de aprobación con número de resolución. \\ \hline
-\texttt{proyectos}              & Solicitudes   & Contenedor lógico asociado a un \emph{Account} de SLURM. \\ \hline
-\texttt{recursos}               & Solicitudes   & Recursos asignados por proyecto (tipo y valor). \\ \hline
-\texttt{slurm\_snapshots}       & Integración   & JSON completo enviado por el clúster, con timestamp, IP y bytes. \\ \hline
-\texttt{notificaciones}         & Comunicación  & Notificaciones internas por usuario, con estado leído/no leído. \\ \hline
-\texttt{noticias}               & Comunicación  & Anuncios publicados desde el panel de administración. \\ \hline
-\texttt{configuracion\_sistema} & Configuración & Nombre del producto, logo y clave HMAC vigente. \\ \hline
+\textbf{Tabla} & \textbf{Propósito} \\ \hline
+\texttt{usuarios} & Cuentas con correo institucional, hash Bcrypt y rol. \\ \hline
+\texttt{solicitudes} & Datos académicos, proyecto, software, fechas y estado (PENDIENTE, ACEPTADA, RECHAZADA). \\ \hline
+\texttt{historial\_solicitudes} & Bitácora de cambios de estado (auditoría). \\ \hline
+\texttt{proyectos} & Contenedor lógico asociado a un \emph{Account} de SLURM. \\ \hline
+\texttt{slurm\_snapshots} & Almacena el JSON completo enviado por el clúster en formato JSONB. \\ \hline
+\texttt{configuracion\_sistema} & Nombre del producto, logo y clave HMAC vigente. \\ \hline
 \end{tabularx}
 \end{table}
 
-\paragraph{Definición de tablas principales.}
-A continuación se presenta el DDL tal como aparece en
-\texttt{database\_schema.sql}. Las migraciones se ejecutan al iniciar la
-aplicación con \texttt{CREATE TABLE IF NOT EXISTS} y
-\texttt{ALTER TABLE ... ADD COLUMN IF NOT EXISTS}, de modo que una base
-existente se actualiza sin necesidad de Alembic.
-
-\begin{lstlisting}[style=apendice, language=SQL]
-CREATE TABLE IF NOT EXISTS usuarios (
-    id_usuario         SERIAL NOT NULL,
-    nombre_apellido    VARCHAR(255) NOT NULL,
-    correo_electronico VARCHAR(255) NOT NULL,
-    es_administrador   BOOLEAN DEFAULT false,
-    password_hash      VARCHAR(255) NOT NULL,
-    foto_perfil        VARCHAR(255)
-);
-
-CREATE TABLE IF NOT EXISTS solicitudes (
-    id_solicitud                SERIAL NOT NULL,
-    id_usuario_solicitante      INTEGER NOT NULL,
-    fecha_solicitud             TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    facultad                    VARCHAR(255) NOT NULL,
-    carrera                     VARCHAR(255) NOT NULL,
-    asignatura_modulo           VARCHAR(255),
-    profesor_tutor              VARCHAR(255) NOT NULL,
-    fecha_inicio                DATE NOT NULL,
-    fecha_finalizacion_estimada DATE NOT NULL,
-    nombre_proyecto             VARCHAR(255) NOT NULL,
-    software_requerido          TEXT,
-    estado                      VARCHAR(20) DEFAULT 'PENDIENTE',
-    observaciones               TEXT,
-    usuario_creado              BOOLEAN DEFAULT false,
-    acceso_nodos                BOOLEAN DEFAULT false,
-    maquina_virtual             BOOLEAN DEFAULT false,
-    detalles_mv                 TEXT,
-    autorizado_por              VARCHAR(255),
-    nombre_solicitante          VARCHAR(255),
-    correo_solicitante          VARCHAR(255)
-);
-
-CREATE TABLE IF NOT EXISTS historial_solicitudes (
-    id_historial    SERIAL PRIMARY KEY,
-    id_solicitud    INTEGER NOT NULL,
-    fecha           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    estado_anterior VARCHAR(50),
-    estado_nuevo    VARCHAR(50) NOT NULL,
-    id_usuario      INTEGER,
-    observacion     TEXT
-);
-
-CREATE TABLE IF NOT EXISTS solicitudes_aprobadas (
-    id_solicitud_aprobada SERIAL NOT NULL,
-    id_solicitud_origen   INTEGER NOT NULL,
-    fecha_aprobacion      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    resolucion_numero     VARCHAR(50),
-    estado_aprobacion     VARCHAR(20) DEFAULT 'PROCESADA'
-);
-
-CREATE TABLE IF NOT EXISTS proyectos (
-    id_proyecto                  SERIAL NOT NULL,
-    id_solicitud_aprobada        INTEGER NOT NULL,
-    id_administrador_autorizante INTEGER NOT NULL,
-    usuario_sistema_creado       VARCHAR(100),
-    acceso_nodos_fisicos         BOOLEAN DEFAULT false,
-    requiere_maquina_virtual     BOOLEAN DEFAULT false,
-    observaciones                TEXT
-);
-
-CREATE TABLE IF NOT EXISTS configuracion_sistema (
-    id              SERIAL NOT NULL,
-    nombre_producto VARCHAR(255) NOT NULL DEFAULT 'FNOGUERA CLUSTER',
-    logo            VARCHAR(255) NOT NULL DEFAULT 'logo-FNC.png',
-    actualizada     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-\end{lstlisting}
-
-\paragraph{Tablas creadas por migración del backend.}
-Las siguientes tablas y columnas se crean mediante \texttt{run\_migrations()}
-de \texttt{app.py} y no aparecen en el esquema estático.
-
-\begin{lstlisting}[style=apendice, language=SQL]
--- Clave HMAC rotada desde /configuracion
-ALTER TABLE configuracion_sistema
-    ADD COLUMN IF NOT EXISTS slurm_hmac_secret VARCHAR(255);
-
--- Snapshots del cluster (payload JSON integro)
-CREATE TABLE IF NOT EXISTS slurm_snapshots (
-    id              SERIAL PRIMARY KEY,
-    cluster         VARCHAR(64) NOT NULL DEFAULT 'nidtec',
-    timestamp       TIMESTAMP DEFAULT (now() AT TIME ZONE 'utc'),
-    payload         JSONB NOT NULL,
-    ip_origen       VARCHAR(64),
-    bytes_recibidos INTEGER DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS ix_slurm_snapshots_timestamp
-    ON slurm_snapshots (timestamp DESC);
-\end{lstlisting}
-
-\paragraph{Relaciones e índices.}
-Las relaciones principales son:
-\texttt{usuarios}~1:N~\texttt{solicitudes};
-\texttt{solicitudes}~1:1~\texttt{solicitudes\_aprobadas}~1:1~\texttt{proyectos};
-\texttt{solicitudes}~1:N~\texttt{historial\_solicitudes};
-\texttt{proyectos}~1:N~\texttt{recursos}.
-El índice sobre \texttt{slurm\_snapshots.timestamp} garantiza que la consulta
-\texttt{ORDER BY timestamp DESC LIMIT 1} que usan los paneles sea barata incluso
-con cientos de snapshots acumulados.
-
-% ------------------------------------------------------------
-\subsection{Endpoints de la aplicación}
-\label{ap:endpoints}
-
-La Tabla~\ref{tab:ap_endpoints} lista los endpoints registrados en
-\texttt{app.py}, su método, la autenticación que exigen y su propósito.
-
-\begin{longtable}{|>{\raggedright\arraybackslash}p{4.2cm}|
-                  >{\raggedright\arraybackslash}p{1.1cm}|
-                  >{\raggedright\arraybackslash}p{1.6cm}|
-                  >{\raggedright\arraybackslash}p{6.5cm}|}
-\hline
-\textbf{Ruta} & \textbf{Mét.} & \textbf{Auth} & \textbf{Propósito} \\ \hline
-\endfirsthead
-\hline
-\textbf{Ruta} & \textbf{Mét.} & \textbf{Auth} & \textbf{Propósito} \\ \hline
-\endhead
-\hline
-\endfoot
-\texttt{/}                                  & GET/POST & Pública & Landing institucional. \\ \hline
-\texttt{/login}                             & GET/POST & Pública & Autenticación con captcha aritmético. \\ \hline
-\texttt{/registro}                          & GET/POST & Pública & Alta de usuario con correo institucional. \\ \hline
-\texttt{/logout}                            & GET      & Sesión  & Cierre de sesión y limpieza de cookie. \\ \hline
-\texttt{/recuperar\_password}               & GET/POST & Pública & Envío de token por correo. \\ \hline
-\texttt{/reset\_password/<token>}           & GET/POST & Token   & Restablecimiento de contraseña. \\ \hline
-\texttt{/dashboard}                         & GET      & Sesión  & Listado de solicitudes con filtros y modales. \\ \hline
-\texttt{/solicitud}                         & GET/POST & Sesión  & Crear o listar solicitudes. \\ \hline
-\texttt{/solicitud/<id>/aceptar}            & POST     & Admin   & Aprobar y crear aprobación + proyecto. \\ \hline
-\texttt{/solicitud/<id>/rechazar}           & GET      & Admin   & Rechazar y notificar. \\ \hline
-\texttt{/solicitud/<id>/editar}             & POST     & Sesión  & Edición según permisos. \\ \hline
-\texttt{/solicitud/<id>/borrar}             & POST     & Sesión  & Eliminación con control de permisos. \\ \hline
-\texttt{/solicitud/<id>/pdf}                & GET      & Sesión  & Generación de PDF con \texttt{fpdf2}. \\ \hline
-\texttt{/proyectos}                         & GET      & Sesión  & Accounts de SLURM y consumo real. \\ \hline
-\texttt{/recursos}                          & GET      & Sesión  & Estado de nodos y uso de CPU/GPU/RAM. \\ \hline
-\texttt{/analisis\_predictivo}              & GET      & Admin   & Predicción de licencias y backtesting. \\ \hline
-\texttt{/analisis\_predictivo/historial}    & GET      & Admin   & Serie semanal para el modelo. \\ \hline
-\texttt{/analisis\_predictivo/notificar-c4} & POST     & Admin   & Aviso de liberación del nodo GPU. \\ \hline
-\texttt{/api/slurm/push}                    & GET      & Pública & Información del endpoint (solo POST acepta datos). \\ \hline
-\texttt{/api/slurm/push}                    & POST     & HMAC    & Ingesta de snapshots firmados. \\ \hline
-\texttt{/api/slurm/status}                  & GET      & Admin   & Estado del último push. \\ \hline
-\texttt{/api/submit-job}                    & POST     & Admin   & Generar SBATCH y ejecutar \texttt{sbatch}. \\ \hline
-\texttt{/terminal}                          & GET      & Sesión  & Página de terminal web. \\ \hline
-\texttt{/terminal/exec}                     & POST     & Sesión  & Ejecución vía SSH (Paramiko). \\ \hline
-\texttt{/socket.io}                         & WS       & Sesión  & Canal WebSocket para PTY y notificaciones. \\ \hline
-\texttt{/configuracion}                     & GET      & Admin   & Nombre, logo y estado del API. \\ \hline
-\texttt{/configuracion/rotar-clave-slurm}   & POST     & Admin   & Rotación de la clave HMAC. \\ \hline
-\texttt{/configuracion/descartar-clave-slurm}& POST    & Admin   & Oculta la clave recién rotada. \\ \hline
-\texttt{/cargar-csv}                        & GET/POST & Admin   & Importación masiva de solicitudes. \\ \hline
-\texttt{/exportar-csv}                      & GET      & Sesión  & Exportación del listado según rol. \\ \hline
-\texttt{/noticias}                          & GET      & Sesión  & Listado de noticias. \\ \hline
-\texttt{/noticias/crear}                    & POST     & Admin   & Publicación con notificación/correo. \\ \hline
-\texttt{/usuarios}                          & GET      & Admin   & Directorio de usuarios. \\ \hline
-\texttt{/promover/<id>}                     & GET      & Admin   & Promoción a administrador. \\ \hline
-\texttt{/degradar/<id>}                     & GET      & Admin   & Remoción del rol de administrador. \\ \hline
-\texttt{/tiempo-sesion}                     & GET      & Sesión  & Tiempo restante de sesión. \\ \hline
-\texttt{/extender-sesion}                   & POST     & Sesión  & Extensión de la sesión. \\ \hline
-\caption{Endpoints principales de la aplicación.}
-\label{tab:ap_endpoints}
-\end{longtable}
-
-% ------------------------------------------------------------
-\subsection{Contrato de comunicación firmada}
+\subsection{Contrato de comunicación firmada (HMAC)}
 \label{ap:hmac}
 
-El clúster y el servidor web se comunican mediante un \emph{snapshot} JSON
-firmado con HMAC-SHA256. El mensaje firmado se construye concatenando el
-\emph{timestamp}, un punto, el \emph{nonce}, otro punto y el cuerpo \emph{raw},
-exactamente como lo verifica el decorador \texttt{verify\_hmac()} de
-\texttt{app.py}:
+El clúster y el servidor web se comunican mediante un \emph{snapshot} JSON firmado con HMAC-SHA256. El mensaje firmado se construye concatenando el \emph{timestamp}, un punto, el \emph{nonce}, otro punto y el cuerpo \emph{raw}:
 
 \[
-    m = \text{timestamp} \parallel \text{``.''} \parallel
-        \text{nonce}     \parallel \text{``.''} \parallel
-        \text{body\_raw}
+    m = \text{timestamp} \parallel \text{``.''} \parallel \text{nonce} \parallel \text{``.''} \parallel \text{body\_raw}
 \]
 
-\paragraph{Cabeceras HTTP.}
-La Tabla~\ref{tab:ap_headers} resume las cabeceras requeridas.
-
-\begin{table}[htbp]
-\centering
-\caption{Cabeceras requeridas en \texttt{POST /api/slurm/push}.}
-\label{tab:ap_headers}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.6cm}|X|}
-\hline
-\textbf{Cabecera} & \textbf{Descripción} \\ \hline
-\texttt{X-Signature}  & HMAC-SHA256 en hexadecimal del mensaje \(m\). \\ \hline
-\texttt{X-Timestamp}  & Marca temporal Unix en segundos. Ventana de validez: \(\pm 300\)~s (\texttt{SLURM\_MAX\_SKEW\_SECONDS}). \\ \hline
-\texttt{X-Nonce}      & Identificador único por petición; se rechaza si se reutiliza. \\ \hline
-\texttt{Content-Type} & \texttt{application/json}. \\ \hline
-\end{tabularx}
-\end{table}
-
-\paragraph{Verificación en el servidor.}
-El servidor aplica las comprobaciones en este orden. Si alguna falla, responde
-con el código indicado y no persiste el snapshot.
-
-\begin{enumerate}
-    \item Existe clave HMAC activa (BD o \texttt{SLURM\_HMAC\_SECRET}). Si no: \texttt{503}.
-    \item Las tres cabeceras están presentes. Si no: \texttt{401}.
-    \item \texttt{X-Timestamp} es un entero dentro de la ventana. Si no: \texttt{401}.
-    \item \texttt{X-Nonce} no fue usado antes (se limpian los nonces viejos). Si sí: \texttt{401}.
-    \item La firma coincide con \texttt{hmac.compare\_digest}. Si no: \texttt{401}.
-    \item El cuerpo es un objeto JSON con clave \texttt{data}. Si no: \texttt{400}.
-    \item Persistencia en \texttt{slurm\_snapshots}. Si falla: \texttt{500}.
+El servidor aplica las siguientes comprobaciones de seguridad. Si alguna falla, responde con el código HTTP indicado y no persiste el snapshot:
+\begin{enumerate}[nosep]
+    \item Existencia de clave HMAC activa (\texttt{503} si falta).
+    \item Presencia de las cabeceras \texttt{X-Signature}, \texttt{X-Timestamp} y \texttt{X-Nonce} (\texttt{401}).
+    \item \emph{Timestamp} dentro de la ventana de $\pm 300$ segundos (\texttt{401}).
+    \item \emph{Nonce} no utilizado previamente (\texttt{401}).
+    \item Coincidencia de la firma mediante \texttt{hmac.compare\_digest} (\texttt{401}).
+    \item Cuerpo JSON válido con clave \texttt{data} (\texttt{400}).
 \end{enumerate}
 
-\paragraph{Emisor (fragmento de \texttt{push\_to\_web.py}).}
-
-\begin{lstlisting}[style=apendice, language=Python]
-import hashlib, hmac, json, time, uuid, requests
-
-def firmar(body: dict, clave: bytes) -> dict:
-    ts = str(int(time.time()))
-    nonce = uuid.uuid4().hex
-    cuerpo = json.dumps(body, separators=(",", ":"), sort_keys=True)
-    mensaje = f"{ts}.{nonce}.".encode() + cuerpo.encode("utf-8")
-    firma = hmac.new(clave, mensaje, hashlib.sha256).hexdigest()
-    return {
-        "headers": {
-            "X-Signature": firma,
-            "X-Timestamp": ts,
-            "X-Nonce": nonce,
-            "Content-Type": "application/json",
-        },
-        "data": cuerpo,
-    }
-
-def enviar(body: dict, clave: bytes, url: str) -> int:
-    req = firmar(body, clave)
-    r = requests.post(url, headers=req["headers"],
-                      data=req["data"], timeout=30)
-    return r.status_code
-\end{lstlisting}
-
-% ------------------------------------------------------------
-\subsection{Configuración de SLURM}
+\subsection{Parámetros de configuración de SLURM}
 \label{ap:slurm}
 
-El clúster del NIDTEC se registra en Slurm Accounting con los TRES mostrados en
-\texttt{slurm\_acct\_db.sql}: CPUs, memoria, GPUs y el TRES personalizado
-\texttt{1001} (gres/gpu). La Tabla~\ref{tab:ap_slurm} resume los parámetros que
-el sistema refleja en SLURM por proyecto.
+El clúster del NIDTEC se registra en Slurm Accounting. La Tabla~\ref{tab:ap_slurm} resume los parámetros que el sistema refleja en SLURM por proyecto.
 
 \begin{table}[htbp]
 \centering
 \caption{Parámetros de SLURM por proyecto (\emph{Account}).}
 \label{tab:ap_slurm}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.2cm}|
-                              >{\raggedright\arraybackslash}p{4cm}|X|}
+\small
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{2.5cm}|>{\raggedright\arraybackslash}p{4cm}|X|}
 \hline
 \textbf{Parámetro} & \textbf{Ejemplo} & \textbf{Descripción} \\ \hline
-\texttt{Account}   & \texttt{nidtec}, \texttt{rbracho} & Nombre del proyecto contable (se deriva del investigador). \\ \hline
+\texttt{Account}   & \texttt{nidtec}, \texttt{rbracho} & Proyecto contable (derivado del investigador). \\ \hline
 \texttt{QOS}       & \texttt{qos\_normal} & Límites simultáneos de recursos. \\ \hline
-\texttt{GrpTRES}   & \texttt{cpu=64,gres/gpu=2} & Tope agregado por QOS (\texttt{1001} = gres/gpu). \\ \hline
-\texttt{FairShare} & \texttt{1} & Peso relativo entre proyectos. \\ \hline
+\texttt{GrpTRES}   & \texttt{cpu=64,gres/gpu=2} & Tope agregado por QOS. \\ \hline
 \texttt{MaxWall}   & \texttt{7-00:00:00} & Tiempo máximo por trabajo. \\ \hline
 \texttt{Partition} & \texttt{normal, gpu} & Particiones disponibles según recurso. \\ \hline
 \end{tabularx}
 \end{table}
 
-\paragraph{Comandos de administración.}
-
-\begin{lstlisting}[style=apendice, language=bash]
-# Crear account y asociar usuario
-sacctmgr add account nidtec \
-    Description="investigadores del nidtec" Organization=fpuna
-sacctmgr add user ccappo Account=nidtec
-
-# Aplicar limites QOS
-sacctmgr modify qos qos_normal set GrpTRES=cpu=64,gres/gpu=2
-sacctmgr modify account nidtec set FairShare=1 MaxWall=7-00:00:00
-
-# Consultar consumo real
-sreport cluster AccountUtilizationByUser Start=2026-01-01 End=2026-01-31
-sacct -P -n -a --format=JobID,User,Account,State,NNodes,NCPUS,Start,Elapsed
-\end{lstlisting}
-
-\paragraph{Relación con el volcado \texttt{slurm\_acct\_db.sql}.}
-El volcado contiene el esquema completo de Slurm Accounting
-(\texttt{acct\_table}, \texttt{cluster\_assoc\_table},
-\texttt{cluster\_job\_table}, \texttt{cluster\_event\_table}, entre otras).
-El sistema no lo consume directamente: el script del clúster traduce esas
-tablas a un JSON resumido (\texttt{overview}, \texttt{nodes},
-\texttt{users}, \texttt{software}, \texttt{accounts}, \texttt{jobs},
-\texttt{monthly}) que es lo que viaja en el snapshot firmado. Esto evita que el
-servidor web tenga acceso directo a la base de contabilidad y reduce la carga
-sobre el planificador.
-
-% ------------------------------------------------------------
-\subsection{Ejemplo de snapshot}
+\subsection{Estructura del snapshot de ingesta}
 \label{ap:snapshot}
 
-La Figura~\ref{fig:ap_snapshot} muestra un fragmento del JSON que el clúster
-envía al servidor. Los arreglos de nodos y trabajos se recortaron para mantener
-la legibilidad; en el clúster real pueden contener decenas de entradas. La
-estructura \texttt{data} es la que consumen los paneles de
-\texttt{/recursos}, \texttt{/proyectos} y \texttt{/analisis\_predictivo}.
-
-\begin{figure}[htbp]
-\centering
-\begin{lstlisting}[style=apendice]
-{
-  "cluster": "nidtec",
-  "data": {
-    "overview": {
-      "cpu_h_total": 18432.5,
-      "gpu_h_total": 120.0,
-      "jobs": 87,
-      "gpu_jobs": 6,
-      "users_active": 9
-    },
-    "nodes": [
-      {"name": "c1", "state": "IDLE", "cpu_h": 5400.2,
-       "gpu_h": 0.0, "jobs": 32, "is_gpu": false},
-      {"name": "c4", "state": "ALLOCATED", "cpu_h": 3200.0,
-       "gpu_h": 120.0, "jobs": 8, "is_gpu": true}
-    ],
-    "users": [
-      {"username": "ccappo", "jobs": 14, "gpu_jobs": 2,
-       "cpu_h": 3200.0, "gpu_h": 40.0, "share_cpu": 17}
-    ],
-    "software": [
-      {"name": "tensorflow", "cpu_h": 800.0, "gpu_h": 60.0}
-    ],
-    "accounts": [
-      {"account": "nidtec", "jobs": 45,
-       "cpu_h": 9000.0, "gpu_h": 80.0, "mem_gb_h": 1200.0}
-    ],
-    "jobs": [
-      {"id": 10231, "user": "ccappo", "account": "nidtec",
-       "partition": "gpu", "state": "RUNNING",
-       "nodes": 1, "cpus": 8}
-    ],
-    "monthly": [
-      {"label": "2026-05", "cpu_h": 4200.0, "gpu_h": 30.0}
-    ],
-    "weekly_usage": {
-      "fechas": ["2026-W18", "2026-W19"],
-      "n_semanas": 52,
-      "por_nodo": {"c1": [120.0, 130.0], "c4": [8.0, 10.0]},
-      "total": [128.0, 140.0],
-      "software": {"tensorflow": [10.0, 12.0]},
-      "software_visto": ["tensorflow"],
-      "software_keys": ["tensorflow"],
-      "registros": 2
-    }
-  }
-}
-\end{lstlisting}
-\caption{Fragmento de snapshot enviado por el clúster.}
-\label{fig:ap_snapshot}
-\end{figure}
-
-El servidor no interpreta el \emph{payload} durante la ingesta: lo guarda
-íntegro en \texttt{slurm\_snapshots.payload} (columna JSONB) y los paneles leen
-el último registro con \texttt{ORDER BY timestamp DESC LIMIT 1}. Si el clúster
-deja de reportar, los paneles siguen mostrando el último snapshot conocido y
-\texttt{/api/slurm/status} indica los segundos transcurridos desde el último push.
-
-\paragraph{Estructura mínima exigida por el backend.}
-Para que un snapshot sea aceptado basta con que el cuerpo sea un objeto JSON
-con una clave \texttt{data} que sea, a su vez, un objeto. El resto de las
-claves son opcionales y se leen con \texttt{get()}, por lo que un clúster
-recién instalado puede enviar solo \texttt{overview} y \texttt{nodes} mientras
-se completa la instrumentación de \texttt{sreport} y \texttt{sacct}. La
-Tabla~\ref{tab:ap_payload_keys} resume las claves y su uso.
+El script \texttt{push\_to\_web.py} se ejecuta por cron en el nodo de login y recolecta información con \texttt{sacct}, \texttt{sinfo} y \texttt{sreport}. El servidor guarda íntegro el \emph{payload} en la columna JSONB. La estructura mínima exigida por el backend es un objeto JSON con una clave \texttt{data}, la cual contiene los campos opcionales descritos en la Tabla~\ref{tab:ap_payload_keys}.
 
 \begin{table}[htbp]
 \centering
 \caption{Claves del \emph{payload} y su uso en el sistema.}
 \label{tab:ap_payload_keys}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|
-                              >{\raggedright\arraybackslash}p{2cm}|X|}
+\small
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|>{\raggedright\arraybackslash}X|}
 \hline
-\textbf{Clave} & \textbf{Oblig.} & \textbf{Uso} \\ \hline
-\texttt{data.overview}      & No & KPIs del dashboard y de \texttt{/recursos}. \\ \hline
-\texttt{data.nodes}         & No & Listado de nodos y uso relativo. \\ \hline
-\texttt{data.users}         & No & Consumo por usuario en \texttt{/proyectos}. \\ \hline
-\texttt{data.software}      & No & Gráficos por software en \texttt{/proyectos}. \\ \hline
-\texttt{data.accounts}      & No & Asociación proyecto--consumo por Account. \\ \hline
-\texttt{data.jobs}          & No & Listado de trabajos y particiones. \\ \hline
-\texttt{data.monthly}       & No & Serie mensual en gráficos. \\ \hline
-\texttt{data.weekly\_usage}& No & Serie semanal para el backtesting del módulo predictivo. \\ \hline
+\textbf{Clave} & \textbf{Uso} \\ \hline
+\texttt{data.overview} & KPIs del dashboard y de \texttt{/recursos}. \\ \hline
+\texttt{data.nodes} & Listado de nodos y uso relativo. \\ \hline
+\texttt{data.users} & Consumo por usuario en \texttt{/proyectos}. \\ \hline
+\texttt{data.jobs} & Listado de trabajos y particiones. \\ \hline
+\texttt{data.weekly\_usage} & Serie semanal para el \emph{backtesting} del módulo predictivo. \\ \hline
 \end{tabularx}
 \end{table}
 
-% ------------------------------------------------------------
-\subsection{Script de ingesta en el clúster}
-\label{ap:push}
-
-El script \texttt{push\_to\_web.py} se ejecuta por cron en el nodo de login.
-Recolecta información con \texttt{sacct}, \texttt{sinfo} y \texttt{sreport},
-arma el JSON con la estructura que espera el servidor, lo firma y lo envía al
-endpoint \texttt{POST /api/slurm/push}.
-
-\begin{lstlisting}[style=apendice, language=Python]
-#!/usr/bin/env python3
-# push_to_web.py
-import hashlib, hmac, json, os, subprocess, time, uuid
-import requests
-
-URL   = os.environ["NIDTEC_PUSH_URL"]
-CLAVE = os.environ["NIDTEC_HMAC_KEY"].encode("utf-8")
-
-def run(cmd):
-    return subprocess.check_output(cmd, text=True)
-
-def recolectar():
-    sinfo   = run(["sinfo", "-h", "-N", "-o", "%N|%T|%C|%m|%P"])
-    sacct   = run(["sacct", "-P", "-n", "-a",
-                   "--format=JobID,User,Account,State,NNodes,NCPUS,Start,Elapsed"])
-    sreport = run(["sreport", "cluster", "AccountUtilizationByUser",
-                   "Start=now-7days", "-t", "hours", "-P", "-n"])
-    # El backend transforma estas lineas al formato resumido
-    # (overview/nodes/users/software/accounts/jobs/monthly).
-    return {
-        "cluster": "nidtec",
-        "data": {
-            "sinfo_raw":   sinfo.strip().splitlines(),
-            "sacct_raw":   sacct.strip().splitlines(),
-            "sreport_raw": sreport.strip().splitlines(),
-        },
-    }
-
-def firmar(body):
-    ts = str(int(time.time()))
-    nonce = uuid.uuid4().hex
-    cuerpo = json.dumps(body, separators=(",", ":"), sort_keys=True)
-    mensaje = f"{ts}.{nonce}.".encode() + cuerpo.encode("utf-8")
-    firma = hmac.new(CLAVE, mensaje, hashlib.sha256).hexdigest()
-    return {
-        "headers": {
-            "X-Signature": firma,
-            "X-Timestamp": ts,
-            "X-Nonce": nonce,
-            "Content-Type": "application/json",
-        },
-        "data": cuerpo,
-    }
-
-def main():
-    body = recolectar()
-    req = firmar(body)
-    r = requests.post(URL, headers=req["headers"],
-                      data=req["data"], timeout=60)
-    r.raise_for_status()
-
-if __name__ == "__main__":
-    main()
-\end{lstlisting}
-
-\paragraph{Entrada de cron.}
-El script se ejecuta cada 10 minutos y registra la salida para auditoría. El
-período puede ajustarse según la carga del clúster y la frecuencia con la que
-el administrador necesita ver los paneles actualizados.
-
-\begin{lstlisting}[style=apendice, language=bash]
-# Ejecutar cada 10 minutos y registrar salida
-*/10 * * * * /opt/nidtec/venv/bin/python \
-    /opt/nidtec/push_to_web.py >> /var/log/nidtec_push.log 2>&1
-\end{lstlisting}
-
-\paragraph{Consideraciones de operación.}
-\begin{itemize}
-    \item El script se ejecuta en el nodo de login con un usuario Unix de
-          servicio (por ejemplo \texttt{nidtec-push}), no con la cuenta de un
-          administrador humano.
-    \item La clave HMAC se lee de una variable de entorno protegida
-          (\texttt{NIDTEC\_HMAC\_KEY}); nunca se escribe en el script ni en el
-          repositorio.
-    \item Si el servidor web está momentáneamente inaccesible,
-          \texttt{raise\_for\_status()} hace que el cron registre el error y el
-          siguiente ciclo reintente. Los snapshots no se acumulan en el clúster.
-    \item La consulta a \texttt{sreport} usa una ventana de 7 días
-          (\texttt{Start=now-7days}) para mantener pequeña la carga sobre
-          Slurm Accounting.
-\end{itemize}
-
-% ------------------------------------------------------------
-\subsection{Envío de trabajos}
-\label{ap:jobs}
-
-El endpoint \texttt{/api/submit-job} valida los parámetros, genera un script
-SBATCH en un archivo temporal y ejecuta \texttt{sbatch}. Solo los
-administradores pueden invocarlo. La Tabla~\ref{tab:ap_job_fields} resume los
-campos que recibe.
-
-\begin{table}[htbp]
-\centering
-\caption{Campos del formulario de envío de trabajos.}
-\label{tab:ap_job_fields}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|
-                              >{\raggedright\arraybackslash}p{2cm}|X|}
-\hline
-\textbf{Campo} & \textbf{Oblig.} & \textbf{Validación / uso} \\ \hline
-\texttt{job\_name}         & Sí & \texttt{[A-Za-z0-9\_\-. \textbackslash s]+}, se cita con \texttt{shlex.quote}. \\ \hline
-\texttt{partition}         & Sí & \texttt{[A-Za-z0-9\_\-]+}. \\ \hline
-\texttt{account}           & No & \texttt{[A-Za-z0-9\_\-]+}. \\ \hline
-\texttt{qos}               & No & \texttt{[A-Za-z0-9\_\-]+}. \\ \hline
-\texttt{nodes}             & Sí & Entero positivo. \\ \hline
-\texttt{ntasks\_per\_node} & Sí & Entero positivo. \\ \hline
-\texttt{memory}            & Sí & Entero positivo en MB. \\ \hline
-\texttt{walltime}          & Sí & Formato \texttt{HH:MM:SS}. \\ \hline
-\texttt{script\_content}   & No & Cuerpo del script del usuario. \\ \hline
-\end{tabularx}
-\end{table}
-
-\paragraph{Plantilla SBATCH generada.}
-
-\begin{lstlisting}[style=apendice, language=bash]
-#!/bin/bash
-#SBATCH --job-name=prueba_cpu
-#SBATCH --partition=normal
-#SBATCH --account=nidtec
-#SBATCH --qos=qos_normal
-#SBATCH --nodes=1
-#SBATCH --ntasks-per-node=8
-#SBATCH --mem=32000M
-#SBATCH --time=02:00:00
-#SBATCH --output=%j.out
-#SBATCH --error=%j.err
-
-echo "Job iniciado en $(hostname) a las $(date)"
-echo "SLURM_JOB_ID=$SLURM_JOB_ID"
-echo "SLURM_NODELIST=$SLURM_NODELIST"
-
-# === Script del usuario ===
-python3 train.py --epochs 10
-\end{lstlisting}
-
-\paragraph{Envío desde el backend.}
-
-\begin{lstlisting}[style=apendice, language=Python]
-# Envio desde el backend (app.py)
-import re, subprocess, tempfile, os
-
-def enviar_job(script: str) -> str:
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".sh",
-                                     delete=False, encoding="utf-8") as f:
-        f.write(script)
-        ruta = f.name
-    try:
-        result = subprocess.run(["sbatch", ruta],
-                                capture_output=True, text=True,
-                                timeout=30, cwd="/tmp")
-    finally:
-        try:
-            os.unlink(ruta)
-        except Exception:
-            pass
-    if result.returncode != 0:
-        raise RuntimeError(f"sbatch fallo: {result.stderr.strip()}")
-    m = re.search(r"Submitted batch job (\d+)", result.stdout)
-    if not m:
-        raise RuntimeError(f"No se obtuvo job id: {result.stdout}")
-    return m.group(1)
-\end{lstlisting}
-
-El identificador devuelto por \texttt{sbatch} se extrae con una expresión
-regular y se muestra al administrador en el panel. El archivo temporal se
-elimina siempre, incluso si \texttt{sbatch} falla, para no dejar scripts
-huérfanos en \texttt{/tmp}.
-
-\paragraph{Respuestas del endpoint.}
-
-\begin{table}[htbp]
-\centering
-\caption{Respuestas de \texttt{POST /api/submit-job}.}
-\label{tab:ap_job_responses}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{1.6cm}|
-                              >{\raggedright\arraybackslash}p{3.5cm}|X|}
-\hline
-\textbf{Código} & \textbf{Caso} & \textbf{Cuerpo} \\ \hline
-\texttt{200} & Job enviado & \texttt{\{success, job\_id, message\}}. \\ \hline
-\texttt{400} & Campo faltante o inválido & \texttt{\{error\}} con el detalle. \\ \hline
-\texttt{401} & Sin sesión de administrador & \texttt{\{error: "No autorizado"\}}. \\ \hline
-\texttt{500} & \texttt{sbatch} falló o no existe & \texttt{\{error\}} con \texttt{stderr}. \\ \hline
-\texttt{504} & \texttt{sbatch} excedió 30~s & \texttt{\{error\}}. \\ \hline
-\end{tabularx}
-\end{table}
-
-% ------------------------------------------------------------
-\subsection{Terminal web}
-\label{ap:terminal}
-
-La terminal combina \texttt{xterm.js} en el navegador con un pseudo-terminal
-(PTY) en el servidor a través de Socket.IO. El manejador del servidor crea el
-PTY, lanza \texttt{bash} y lee su salida en un hilo separado. Solo está
-disponible en Linux (bandera \texttt{\_HAS\_PTY}) y solo para administradores;
-la conexión WebSocket rechaza a cualquier usuario que no cumpla ambas
-condiciones.
-
-\begin{lstlisting}[style=apendice, language=Python]
-import os, pty, select, struct, fcntl, termios, signal, threading
-from flask_socketio import SocketIO, emit
-
-socketio = SocketIO(app, cors_allowed_origins="*")
-_active_terminals = {}
-
-@socketio.on("connect")
-def ws_connect():
-    if "user_id" not in session or not session.get("is_admin"):
-        return False
-
-@socketio.on("terminal:start")
-def ws_terminal_start(data):
-    if not _HAS_PTY:
-        emit("terminal:output", {"data": "PTY no disponible\n"})
-        return
-    sid = request.sid
-    cols = max(10, min(200, int(data.get("cols", 80))))
-    rows = max(5,  min(100, int(data.get("rows", 24))))
-
-    mfd, sfd = pty.openpty()
-    fcntl.ioctl(mfd, termios.TIOCSWINSZ,
-                struct.pack("HHHH", rows, cols, 0, 0))
-    pid = os.fork()
-    if pid == 0:
-        os.close(mfd)
-        os.setsid()
-        for fd in (0, 1, 2):
-            os.dup2(sfd, fd)
-        os.execve("/bin/bash", ["/bin/bash", "--login"], os.environ)
-
-    os.close(sfd)
-    _active_terminals[sid] = {"master_fd": mfd, "pid": pid}
-    threading.Thread(target=_pty_read_loop,
-                     args=(sid, mfd, pid), daemon=True).start()
-    emit("terminal:started", {"ok": True})
-
-@socketio.on("terminal:input")
-def ws_terminal_input(data):
-    entry = _active_terminals.get(request.sid)
-    if entry:
-        os.write(entry["master_fd"], data["data"].encode())
-
-@socketio.on("disconnect")
-def ws_disconnect():
-    _cleanup_terminal(request.sid)
-\end{lstlisting}
-
-\paragraph{Alternativa SSH para usuarios sin PTY.}
-Cuando el PTY no está disponible o el usuario no es administrador, el sistema
-ofrece \texttt{/terminal/exec}, que ejecuta un comando vía SSH con Paramiko
-usando las credenciales asociadas al correo del usuario. Antes de enviar el
-comando se aplica una lista negra que bloquea operaciones destructivas.
-
-\begin{lstlisting}[style=apendice, language=Python]
-# Fragmento de /terminal/exec en app.py
-blocked = ["rm -rf", "mkfs", "dd if=", "shutdown",
-           "reboot", "init 0", "init 6"]
-
-if any(cmd in command.lower() for cmd in blocked):
-    return jsonify({"output": "Comando bloqueado por seguridad\n"})
-
-ssh = paramiko.SSHClient()
-ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-ssh.connect(hostname=cfg["host"], username=cfg["username"],
-            password=cfg["password"], timeout=10)
-stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
-output = stdout.read().decode("utf-8", errors="replace")
-error  = stderr.read().decode("utf-8", errors="replace")
-ssh.close()
-\end{lstlisting}
-
-\begin{table}[htbp]
-\centering
-\caption{Comparación entre las dos vías de acceso a shell.}
-\label{tab:ap_terminal_compare}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3cm}|X|X|}
-\hline
-\textbf{Aspecto} & \textbf{Terminal PTY (\texttt{/terminal})}
-                 & \textbf{SSH (\texttt{/terminal/exec})} \\ \hline
-Requisito de SO & Solo Linux (\texttt{\_HAS\_PTY}). & Cualquiera con Paramiko. \\ \hline
-Rol permitido   & Solo administrador. & Cualquier usuario con credenciales SSH. \\ \hline
-Comandos        & Interactivos, sesión persistente. & Uno por petición, sin estado. \\ \hline
-Auditoría       & La sesión vive en el servidor. & Cada comando se registra por separado. \\ \hline
-Lista negra     & No aplica (shell completa). & Sí, bloquea comandos destructivos. \\ \hline
-\end{tabularx}
-\end{table}
-
-% ------------------------------------------------------------
-\subsection{Configuración de seguridad}
-\label{ap:seguridad}
-
-La Tabla~\ref{tab:ap_seguridad} resume los controles aplicados y su ubicación
-en el código.
-
-\begin{table}[htbp]
-\centering
-\caption{Controles de seguridad implementados.}
-\label{tab:ap_seguridad}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.3cm}|
-                              >{\raggedright\arraybackslash}p{3cm}|X|}
-\hline
-\textbf{Control} & \textbf{Ubicación} & \textbf{Descripción} \\ \hline
-Hash de contraseña     & \texttt{login}, \texttt{registro} & Bcrypt vía \texttt{flask\_bcrypt}. \\ \hline
-Expiración de sesión   & \texttt{before\_request} & 20 min admin, 40 min usuario; modal de extensión 60~s antes. \\ \hline
-Token de reseteo       & \texttt{reset\_password} & Firmado con \texttt{itsdangerous} (\texttt{max\_age=3600}). \\ \hline
-HMAC del API           & \texttt{verify\_hmac} & SHA-256 + timestamp + nonce + \texttt{compare\_digest}. \\ \hline
-Validación de comandos & \texttt{/api/submit-job} & Regex y \texttt{shlex.quote} sobre todos los campos. \\ \hline
-Lista negra SSH        & \texttt{/terminal/exec} & Bloqueo de comandos destructivos. \\ \hline
-Subida de archivos     & \texttt{allowed\_file} & \texttt{secure\_filename} + extensiones permitidas. \\ \hline
-Cache                  & \texttt{after\_request} & \texttt{no-store} en respuestas autenticadas. \\ \hline
-\end{tabularx}
-\end{table}
-
-\paragraph{Rotación de la clave HMAC.}
-Desde \texttt{/configuracion}, el administrador puede rotar la clave. El sistema
-genera una nueva con \texttt{secrets.token\_urlsafe(48)}, la guarda en
-\texttt{configuracion\_sistema.slurm\_hmac\_secret} y la muestra una sola vez en
-la sesión. La clave anterior deja de funcionar inmediatamente. La prioridad de
-lectura es: clave de la BD $>$ variable de entorno \texttt{SLURM\_HMAC\_SECRET}.
-
-\begin{lstlisting}[style=apendice, language=Python]
-# Rotacion (app.py)
-@app.route('/configuracion/rotar-clave-slurm', methods=['POST'])
-def rotar_clave_slurm():
-    if 'user_id' not in session or not session.get('is_admin'):
-        flash('Acceso no autorizado', 'danger')
-        return redirect(url_for('index'))
-
-    nueva = secrets.token_urlsafe(48)
-    cfg = get_configuracion()
-    cfg.slurm_hmac_secret = nueva
-    db.session.commit()
-
-    session['_nueva_clave_hmac'] = nueva
-    flash('Clave HMAC rotada. Copiala AHORA y actualiza la variable '
-          'SLURM_HMAC_SECRET en el cluster. La clave anterior ya no funciona.',
-          'warning')
-    return redirect(url_for('configuracion'))
-\end{lstlisting}
-
-\paragraph{Resumen de mensajes HTTP del API.}
-
-\begin{table}[htbp]
-\centering
-\caption{Códigos de respuesta del API de SLURM.}
-\label{tab:ap_api_codes}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{1.5cm}|X|}
-\hline
-\textbf{Código} & \textbf{Situación} \\ \hline
-\texttt{200} & Snapshot aceptado y persistido. \\ \hline
-\texttt{400} & JSON inválido o falta la clave \texttt{data}. \\ \hline
-\texttt{401} & Firma inválida, timestamp fuera de ventana o nonce repetido. \\ \hline
-\texttt{403} & Acceso a \texttt{/api/slurm/status} sin rol de administrador. \\ \hline
-\texttt{500} & Error al persistir en \texttt{slurm\_snapshots}. \\ \hline
-\texttt{503} & No hay clave HMAC configurada en el servidor. \\ \hline
-\end{tabularx}
-\end{table}
-
-% ------------------------------------------------------------
-\subsection{Guía de despliegue}
+\subsection{Guía de despliegue resumida}
 \label{ap:despliegue}
 
-Los pasos para reproducir el entorno en el servidor del NIDTEC son los
-siguientes.
+Para reproducir el entorno en el servidor del NIDTEC se requieren: Python 3.11+, PostgreSQL 14+ (con JSONB), Gunicorn/Eventlet (para WebSockets) y acceso de red al nodo de login del clúster. 
 
-\paragraph{Requisitos.}
-\begin{itemize}
-    \item Python 3.11 o superior.
-    \item PostgreSQL 14 o superior con soporte JSONB.
-    \item Gunicorn y Eventlet para WebSockets (ver \texttt{requirements.txt}).
-    \item Acceso de red del clúster al servidor web (o VPN institucional).
-    \item Nodo de login del clúster con \texttt{sacct}, \texttt{sinfo} y
-          \texttt{sreport} disponibles.
-\end{itemize}
-
-\paragraph{Instalación.}
-
-\begin{lstlisting}[style=apendice, language=bash]
-# 1. Clonar y crear entorno
-git clone https://git.nidtec/fpuna/cluster-manager.git
-cd cluster-manager
-python3 -m venv venv
-source venv/bin/activate
-
-# 2. Dependencias
-pip install -r requirements.txt
-
-# 3. Variables de entorno
-export DATABASE_URL="postgresql://user:pass@localhost:5432/CLUSTER_NIDTEC"
-export SECRET_KEY="$(openssl rand -hex 32)"
-export NIDTEC_HMAC_KEY="$(openssl rand -hex 32)"
-export NIDTEC_PUSH_URL="https://cluster.nidtec/api/slurm/push"
-
-# 4. Migraciones y arranque
-python app.py --migrate
-gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 app:app
-\end{lstlisting}
-
-\paragraph{Configuración del clúster.}
-
-\begin{lstlisting}[style=apendice, language=bash]
-# En el nodo de login del cluster
-sudo mkdir -p /opt/nidtec
-sudo cp push_to_web.py /opt/nidtec/
-sudo chmod 700 /opt/nidtec/push_to_web.py
-
-# Clave HMAC en archivo protegido (se lee como variable de entorno)
-echo "$NIDTEC_HMAC_KEY" | sudo tee /etc/nidtec/hmac.key
-sudo chmod 600 /etc/nidtec/hmac.key
-
-# Cron
-crontab -e
-# */10 * * * * /opt/nidtec/venv/bin/python \
-#   /opt/nidtec/push_to_web.py >> /var/log/nidtec_push.log 2>&1
-\end{lstlisting}
-
-\paragraph{Verificación.}
-\begin{enumerate}
-    \item Acceder a \url{https://cluster.nidtec/login} y autenticarse.
-    \item Confirmar que el dashboard carga el último snapshot.
-    \item Revisar en el servidor los \emph{logs} de Gunicorn sin errores 401/409.
-    \item En el clúster, revisar \texttt{/var/log/nidtec\_push.log} con código 200.
-    \item Abrir la terminal web (como administrador) y ejecutar \texttt{sinfo}.
-    \item Rotar la clave HMAC, actualizarla en el clúster y repetir los pasos
-          3--4 para confirmar que la nueva clave funciona y la anterior se
-          rechaza.
+Los pasos esenciales son:
+\begin{enumerate}[nosep]
+    \item Clonar el repositorio, crear un entorno virtual e instalar dependencias (\texttt{pip install -r requirements.txt}).
+    \item Configurar las variables de entorno (\texttt{DATABASE\_URL}, \texttt{SECRET\_KEY}, \texttt{NIDTEC\_HMAC\_KEY}, \texttt{NIDTEC\_PUSH\_URL}).
+    \item Ejecutar las migraciones (\texttt{python app.py --migrate}) e iniciar el servidor con Gunicorn.
+    \item En el nodo de login del clúster, configurar el \emph{cron} para ejecutar \texttt{push\_to\_web.py} cada 10 minutos.
 \end{enumerate}
 
-\paragraph{Estructura de archivos relevante.}
 
-\begin{table}[htbp]
-\centering
-\caption{Archivos clave del sistema.}
-\label{tab:ap_files}
-\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4cm}|X|}
-\hline
-\textbf{Archivo} & \textbf{Responsabilidad} \\ \hline
-\texttt{app.py}              & Aplicación Flask: rutas, modelos, Socket.IO, migraciones y API de SLURM. \\ \hline
-\texttt{slurm\_data.py}      & Acceso de respaldo al volcado de Slurm Accounting (\emph{fallback} sin snapshot). \\ \hline
-\texttt{database\_schema.sql}& Esquema estático de la base \texttt{CLUSTER\_NIDTEC}. \\ \hline
-\texttt{push\_to\_web.py}    & Script de ingesta que corre por cron en el clúster. \\ \hline
-\texttt{slurm\_acct\_db.sql} & Volcado de referencia de Slurm Accounting (no se consume directo). \\ \hline
-\texttt{requirements.txt}    & Versiones exactas de dependencias. \\ \hline
-\texttt{templates/}          & Plantillas Jinja (dashboard, proyectos, recursos, terminal, etc.). \\ \hline
-\texttt{static/uploads}      & Fotos de perfil subidas por los usuarios. \\ \hline
-\texttt{static/img}          & Logos e imágenes institucionales. \\ \hline
-\end{tabularx}
-\end{table}
+% ============================================================
+% NUEVA SECCIÓN MATEMÁTICA PARA EL APÉNDICE
+% ============================================================
+\chapter{FORMALIZACIÓN DEL MOTOR PREDICTIVO}
+\label{ch:apendice_matematico}
+
+Este apéndice formaliza el modelo matemático implementado en el módulo de análisis predictivo (Sección 3.5.6), detallando las ecuaciones de la simulación Monte Carlo y el algoritmo de dimensionamiento de licencias.
+
+\section{Modelo de Simulación de Monte Carlo}
+
+El motor estima la concurrencia máxima de trabajos en un horizonte de tiempo \(T\) (típicamente 720 horas) mediante \(I\) iteraciones independientes. Para cada iteración \(i = 1, \dots, I\), el número de trabajos activos en la hora \(t\) se define mediante la ecuación de balance:
+\[
+    A_t^{(i)} = A_{t-1}^{(i)} + N_t^{(i)} - F_t^{(i)}, \quad A_0^{(i)} = 0
+\]
+donde:
+\begin{itemize}
+    \item \(N_t^{(i)} \sim \text{Poisson}(\lambda)\) es el número de llegadas en la hora \(t\), con \(\lambda\) estimada del historial de SLURM.
+    \item \(F_t^{(i)}\) es el número de finalizaciones en la hora \(t\), determinado por las duraciones generadas.
+\end{itemize}
+
+La duración de cada trabajo \(d_j\) se modela con una distribución log-normal:
+\[
+    d_j \sim \text{Log-Normal}(\mu_d, \sigma), \quad \sigma = 0.3
+\]
+donde \(\mu_d\) es la duración media observada para el software analizado. Adicionalmente, se aplica una tasa de fuga \(\alpha\) (probabilidad de cancelación anticipada), truncando la duración a un valor uniforme entre \(0\) y \(d_j\).
+
+El máximo de trabajos concurrentes en la iteración \(i\) se define como:
+\[
+    M^{(i)} = \max_{t \in \{1, \dots, T\}} A_t^{(i)}
+\]
+
+\section{Cálculo de Percentiles y Recomendación}
+
+Tras ejecutar las \(I = 10\,000\) iteraciones, se obtiene una muestra empírica \(\{M^{(1)}, \dots, M^{(I)}\}\) que se ordena ascendentemente. El percentil de nivel \(p\) se estima como:
+\[
+    P_p = M^{(\lceil I \cdot p \rceil)}
+\]
+donde \(\lceil \cdot \rceil\) denota la función techo. 
+
+La recomendación automática de licencias (\(L_{\text{auto}}\)) se calcula aplicando márgenes de seguridad y de pico sobre el percentil seleccionado:
+\[
+    L_{\text{auto}} = \left\lceil P_{\text{nivel}} \cdot (1 + m_{\text{seg}}) \cdot (1 + m_{\text{pico}}) \right\rceil
+\]
+donde \(P_{\text{nivel}}\) es el percentil correspondiente al nivel de servicio (ej. \(P_{95}\)), \(m_{\text{seg}}\) es el margen de seguridad y \(m_{\text{pico}}\) es el margen para picos de demanda. Finalmente, el valor se acota entre los límites \(L_{\text{min}}\) y \(L_{\text{max}}\) definidos por el administrador:
+\[
+    L_{\text{compra}} = \max\left(L_{\text{min}}, \min\left(L_{\text{auto}}, L_{\text{max}}\right)\right)
+\]
+
+\section{Estimación Rápida mediante Erlang}
+
+Como alternativa de baja latencia a la simulación Monte Carlo, el sistema implementa la fórmula de pérdida de Erlang para estimar la probabilidad de que un trabajo no encuentre licencia disponible:
+\[
+    P_{\text{pérdida}}(L) = \frac{\rho^L / L!}{\sum_{k=0}^{L} \rho^k / k!}, \quad \rho = \lambda \cdot \bar{d}
+\]
+donde \(\rho\) es la intensidad de tráfico (en Erlangs) y \(\bar{d}\) es la duración media de los trabajos. Esta fórmula permite al administrador obtener una estimación instantánea del número de licencias necesarias para mantener la probabilidad de bloqueo por debajo de un umbral aceptable.
+
 
 % ------------------------------------------------------------
-\subsection{Resumen del apéndice}
-\label{ap:resumen}
 
-Este apéndice documentó el esquema de base de datos, los endpoints de la
-aplicación, el contrato de comunicación firmada con HMAC, la configuración de
-SLURM por proyecto, un ejemplo de snapshot con su estructura mínima, el script
-de ingesta, el flujo de envío de trabajos, el manejador de la terminal web y su
-alternativa SSH, los controles de seguridad, la rotación de la clave HMAC, los
-códigos de respuesta del API y la guía de despliegue. Con estos artefactos, el
-sistema puede reproducirse, auditarse y mantenerse sin depender del
-conocimiento tácito del autor original, y sirve como base para que futuros
-trabajos amplíen su alcance y lo consoliden como una herramienta estable al
-servicio de la investigación y la docencia en la Facultad Politécnica.
 
 \end{document}

@@ -261,15 +261,7 @@
 
     <main class="main-content">
 
-        <div class="top-bar">
-            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
-                <i class="fas fa-moon theme-toggle-icon"></i>
-            </button>
-            {% include '_notificaciones.html' %}
-            <a href="/logout" class="top-bar-btn logout" title="Salir">
-                <i class="fas fa-sign-out-alt"></i>
-            </a>
-        </div>
+        {% include '_topbar.html' %}
 
         {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}

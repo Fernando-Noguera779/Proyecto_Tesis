@@ -1,0 +1,10 @@
+<!-- Barra horizontal superior: notificaciones, tema y cierre de sesión -->
+<div class="top-bar">
+    <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema" aria-label="Cambiar tema">
+        <i class="fas fa-moon theme-toggle-icon"></i>
+    </button>
+    {% include '_notificaciones.html' %}
+    <a href="/logout" class="top-bar-btn logout" title="Salir" aria-label="Cerrar sesión">
+        <i class="fas fa-sign-out-alt"></i>
+    </a>
+</div>

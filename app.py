@@ -26,6 +26,7 @@ from markupsafe import escape
 from sqlalchemy.orm import selectinload
 from flask_socketio import SocketIO, emit
 import smtplib
+import ssl
 import traceback
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -58,6 +59,16 @@ except ImportError:
 IS_WINDOWS = os.name == 'nt'
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# En Windows la consola usa cp1252 por defecto y cualquier emoji o caracter
+# fuera de esa tabla en un print lanza UnicodeEncodeError. Eso rompía el
+# envío de correos (el print de éxito/error abortaba la petición con 500).
+if IS_WINDOWS:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+
 # ── Fix Flask 3.x compat: RequestContext.session has no setter ──
 from flask.ctx import RequestContext
 if not hasattr(RequestContext, '_session_setter'):
@@ -81,16 +92,36 @@ ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
 # Configuración de base de datos
-# Linux/PostgreSQL: DATABASE_URL=postgresql://usuario:clave@localhost:5432/CLUSTER_NIDTEC
-# Windows/SQLite:    DATABASE_URL=sqlite:///C:/ruta/fnclust.db
-# En Windows, si no se define DATABASE_URL, se usa SQLite local para desarrollo.
-_DB_POR_DEFECTO = (
+# Prioridad:
+#   1. DATABASE_URL si está definida.
+#   2. En Windows: PostgreSQL local si el puerto 5432 responde; si no,
+#      SQLite local (solo como respaldo para desarrollo sin PostgreSQL).
+#   3. En Linux/producción: PostgreSQL.
+_PG_POR_DEFECTO = 'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC'
+_SQLITE_POR_DEFECTO = (
     'sqlite:///' + os.path.join(BASE_DIR, 'fnclust_dev.db').replace('\\', '/')
-    if IS_WINDOWS
-    else 'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC'
 )
-app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', _DB_POR_DEFECTO)
+
+
+def _elegir_base_de_datos():
+    url = os.environ.get('DATABASE_URL')
+    if url:
+        return url
+    if not IS_WINDOWS:
+        return _PG_POR_DEFECTO
+    try:
+        # Preferir PostgreSQL cuando el servidor local está disponible.
+        with socket.create_connection(('127.0.0.1', 5432), timeout=1):
+            return _PG_POR_DEFECTO
+    except OSError:
+        return _SQLITE_POR_DEFECTO
+
+
+app.config['SQLALCHEMY_DATABASE_URI'] = _elegir_base_de_datos()
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Deja constancia de la base usada, sin mostrar la contraseña.
+print(f"[BD] Base de datos en uso: {app.config['SQLALCHEMY_DATABASE_URI'].split('@')[-1]}")
 
 if app.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql'):
     app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
@@ -102,14 +133,21 @@ else:
     app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {}
 
 # ── Configuración de correo SMTP (Gmail / cualquier SMTP) ─────────────
-SMTP_SERVER = os.environ.get('SMTP_SERVER', 'smtp.gmail.com')
+# Se usa `or` a propósito: si la variable de entorno existe pero está vacía,
+# se cae al valor por defecto en vez de intentar autenticar con "".
+SMTP_SERVER = os.environ.get('SMTP_SERVER') or 'smtp.gmail.com'
 SMTP_PORT = int(os.environ.get('SMTP_PORT') or 587)
-SMTP_USERNAME = os.environ.get('SMTP_USERNAME', 'fernandogustavonogueratorres@gmail.com')
-SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD', 'gcvmswgcpzdizvdu')
-SMTP_FROM = os.environ.get(
-    'SMTP_FROM',
+SMTP_USERNAME = os.environ.get('SMTP_USERNAME') or 'fernandogustavonogueratorres@gmail.com'
+SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD') or 'gcvmswgcpzdizvdu'
+SMTP_FROM = os.environ.get('SMTP_FROM') or (
     'FNClust System <fernandogustavonogueratorres@gmail.com>'
 )
+# SSL directo (puerto 465) o STARTTLS (587). Se puede forzar con SMTP_USE_SSL.
+SMTP_USE_SSL = (
+    (os.environ.get('SMTP_USE_SSL') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+    or SMTP_PORT == 465
+)
+SMTP_TIMEOUT = int(os.environ.get('SMTP_TIMEOUT') or 20)
 
 # ── API REST SLURM: firma HMAC ────────────────────────────────────────
 SLURM_HMAC_SECRET_ENV = os.environ.get('SLURM_HMAC_SECRET')
@@ -754,7 +792,7 @@ def recuperar_password():
             </body></html>
             """
             enviar_correo(correo, 'Recuperación de contraseña - CLUSTER NIDTEC', cuerpo)
-            print(f"[CORREO] Enlace de recuperación enviado a {correo}: {reset_url}")
+            _log_correo(f"Enlace de recuperación enviado a {correo}")
         flash('Si el correo existe en el sistema, se han enviado las instrucciones de recuperación.', 'info')
         return redirect(url_for('login'))
     return render_template('recuperar_password.html')
@@ -3201,6 +3239,19 @@ def recursos():
             recursos_data['uso_gpu'] = min(int(last['gpu_h'] / (total_gpu * 24 * 30) * total_gpu), total_gpu)
 
     if ssh_config:
+        # El túnel SSH al contenedor slurmctld (localhost:3022) puede no estar
+        # activo en desarrollo o al usar el clúster virtual. Si el puerto no
+        # escucha, se omite la consulta en vivo (se usa el snapshot) y no se
+        # registra como error del sistema.
+        try:
+            with socket.create_connection(
+                (ssh_config['host'], ssh_config.get('port', 22)), timeout=0.5
+            ):
+                pass
+        except OSError:
+            ssh_config = None
+
+    if ssh_config:
         try:
             ssh = paramiko.SSHClient()
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -3498,13 +3549,11 @@ def crear_noticia():
             </body></html>
         """
 
-        enviados, fallidos = 0, 0
-        for correo in correos:
-            ok = enviar_correo(correo, f"{'[IMPORTANTE] ' if es_importante else ''}{titulo}", cuerpo)
-            if ok:
-                enviados += 1
-            else:
-                fallidos += 1
+        enviados, fallidos = enviar_correo_masivo(
+            correos,
+            f"{'[IMPORTANTE] ' if es_importante else ''}{titulo}",
+            cuerpo,
+        )
 
         flash(f'Correo enviado a {enviados} usuarios' + (f' ({fallidos} fallaron)' if fallidos else '') + '.', 'success')
 
@@ -3541,28 +3590,150 @@ def limpiar_notificaciones():
     return redirect(request.referrer or url_for('dashboard'))
 
 
-def enviar_correo(destinatario, asunto, cuerpo_html):
+def _log_correo(mensaje, error=None, contexto=None):
+    """Registra el estado de un envío sin romper si la consola no soporta UTF-8."""
     try:
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = asunto
-        msg['From'] = SMTP_FROM
-        msg['To'] = destinatario
-        msg.attach(MIMEText(cuerpo_html, 'html', 'utf-8'))
+        print(f"[CORREO] {mensaje}", flush=True)
+    except Exception:
+        # Nunca dejar que un problema de consola aborte el envío.
+        pass
+    if error is not None:
+        try:
+            registrar_error(error, contexto=contexto or 'enviar_correo: fallo de SMTP')
+        except Exception:
+            pass
 
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15) as server:
-            server.starttls()
-            server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.sendmail(SMTP_USERNAME, destinatario, msg.as_string())
 
-        print(f"[CORREO] ✅ Enviado a {destinatario}")
+def _crear_mensaje(destinatario, asunto, cuerpo_html):
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = asunto
+    msg['From'] = SMTP_FROM
+    msg['To'] = destinatario
+    msg.attach(MIMEText(cuerpo_html, 'html', 'utf-8'))
+    return msg
+
+
+def _smtp_conectar():
+    """Abre y autentica una conexión SMTP (SSL directo o STARTTLS)."""
+    if SMTP_USE_SSL:
+        server = smtplib.SMTP_SSL(
+            SMTP_SERVER, SMTP_PORT, timeout=SMTP_TIMEOUT,
+            context=ssl.create_default_context(),
+        )
+    else:
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=SMTP_TIMEOUT)
+        server.ehlo()
+        if server.has_extn('starttls'):
+            server.starttls(context=ssl.create_default_context())
+            server.ehlo()
+    server.login(SMTP_USERNAME, SMTP_PASSWORD)
+    return server
+
+
+def enviar_correo(destinatario, asunto, cuerpo_html, _servidor=None):
+    """Envía un correo HTML y devuelve True/False. Nunca lanza excepciones.
+
+    Si ``_servidor`` se pasa, reutiliza esa conexión (envíos masivos) y no la
+    cierra al terminar.
+    """
+    if not destinatario:
+        _log_correo("Sin destinatario: no se envía nada.")
+        return False
+
+    servidor = _servidor
+    propio = servidor is None
+    try:
+        if servidor is None:
+            servidor = _smtp_conectar()
+
+        msg = _crear_mensaje(destinatario, asunto, cuerpo_html)
+        rechazados = servidor.sendmail(SMTP_USERNAME, [destinatario], msg.as_string())
+        if rechazados:
+            _log_correo(f"Rechazado por el servidor: {rechazados}")
+            return False
+
+        _log_correo(f"OK -> {destinatario}")
         return True
     except smtplib.SMTPAuthenticationError as e:
-        print(f"[CORREO] ❌ ERROR AUTH: {e.smtp_code} - {e.smtp_error}")
-        print("[CORREO] 💡 Generá una nueva App Password en https://myaccount.google.com/apppasswords")
+        _log_correo(
+            f"ERROR DE AUTENTICACION {e.smtp_code}: {e.smtp_error}. "
+            "Genera una nueva App Password en https://myaccount.google.com/apppasswords",
+            error=e,
+            contexto='enviar_correo: autenticación SMTP rechazada',
+        )
         return False
     except Exception as e:
-        print(f"[CORREO] ❌ ERROR: {type(e).__name__}: {e}")
+        _log_correo(
+            f"ERROR {type(e).__name__}: {e}",
+            error=e,
+            contexto=f'enviar_correo: fallo al enviar a {destinatario}',
+        )
         return False
+    finally:
+        if propio and servidor is not None:
+            try:
+                servidor.quit()
+            except Exception:
+                pass
+
+
+def enviar_correo_masivo(destinatarios, asunto, cuerpo_html):
+    """Envía a varios destinatarios reutilizando una sola conexión SMTP.
+
+    Evita abrir una conexión por correo (Gmail limita los inicios de sesión
+    seguidos y los envíos masivos fallaban). Devuelve (enviados, fallidos).
+    """
+    destinatarios = [d for d in (destinatarios or []) if d]
+    if not destinatarios:
+        return 0, 0
+
+    enviados, fallidos = 0, 0
+    servidor = None
+    try:
+        servidor = _smtp_conectar()
+    except Exception as e:
+        _log_correo(
+            f"ERROR al conectar para envío masivo: {type(e).__name__}: {e}",
+            error=e,
+            contexto='enviar_correo_masivo: conectar SMTP',
+        )
+        return 0, len(destinatarios)
+
+    try:
+        for correo in destinatarios:
+            if servidor is None:
+                try:
+                    servidor = _smtp_conectar()
+                except Exception as e:
+                    _log_correo(
+                        f"ERROR al reconectar SMTP: {type(e).__name__}: {e}",
+                        error=e,
+                        contexto='enviar_correo_masivo: reconectar SMTP',
+                    )
+                    fallidos += len(destinatarios) - enviados - fallidos
+                    break
+
+            ok = enviar_correo(correo, asunto, cuerpo_html, _servidor=servidor)
+            if ok:
+                enviados += 1
+                continue
+
+            fallidos += 1
+            # La sesión pudo quedar inutilizable: reconectar en el próximo envío.
+            try:
+                servidor.quit()
+            except Exception:
+                pass
+            servidor = None
+    finally:
+        if servidor is not None:
+            try:
+                servidor.quit()
+            except Exception:
+                pass
+
+    _log_correo(f"Envío masivo finalizado: {enviados} enviados, {fallidos} fallidos.")
+    return enviados, fallidos
 
 
 def correo_destinatario_solicitud(solicitud):

@@ -76,15 +76,7 @@
     {% include '_sidebar.html' %}
 
     <main class="main-content">
-        <div class="top-bar">
-            <button class="top-bar-btn" onclick="toggleTheme()" title="Cambiar Tema">
-                <i class="fas fa-moon"></i>
-            </button>
-            {% include '_notificaciones.html' %}
-            <a href="/logout" class="top-bar-btn logout" title="Salir">
-                <i class="fas fa-sign-out-alt"></i>
-            </a>
-        </div>
+        {% include '_topbar.html' %}
         <header class="d-flex justify-content-between align-items-end mb-5">
             <div>
                 <h2 class="fw-bold">Gestión de Miembros</h2>

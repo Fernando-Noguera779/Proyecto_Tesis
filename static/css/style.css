@@ -407,37 +407,40 @@ label.form-label {
     margin-left: 64px;
 }
 
-/* ── Top bar (modo oscuro, notificaciones, salir) ── */
+/* ── Top bar horizontal (notificaciones, tema, salir) ── */
 .top-bar {
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 0.5rem;
-    padding: 0.6rem 1.2rem;
-    background: var(--card-bg);
-    border: 1px solid var(--glass-border);
-    border-radius: 12px;
-    margin-bottom: 1.5rem;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    margin-bottom: 0.75rem;
+    box-shadow: none;
 }
 .top-bar .top-bar-btn {
     background: transparent;
     border: none;
     color: var(--text-muted);
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background 0.2s, color 0.2s;
     cursor: pointer;
     text-decoration: none;
-    font-size: 1rem;
+    font-size: 0.9rem;
 }
 .top-bar .top-bar-btn:hover {
-    background: rgba(255,255,255,0.08);
+    background: rgba(99, 102, 241, 0.08);
     color: var(--text-main);
+}
+[data-theme="dark"] .top-bar .top-bar-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
 }
 .top-bar .notif-btn {
     background: transparent !important;

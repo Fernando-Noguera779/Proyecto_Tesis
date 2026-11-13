@@ -130,6 +130,7 @@
         <!-- ── Formulario ── -->
         <div class="glass-card">
             <form method="POST" enctype="multipart/form-data" id="csvForm">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                 <div class="drop-zone" id="dropZone">
                     <i class="fas fa-cloud-upload-alt mb-3 d-block"></i>
                     <h5 class="fw-bold">Arrastrá tu archivo CSV aquí</h5>
@@ -216,6 +217,7 @@
                 <div class="modal-footer border-0 px-4 pb-4 pt-0 gap-2 justify-content-center">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
                     <form action="/solicitudes/borrar-todas" method="POST" style="display:inline">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-danger px-4">
                             <i class="fas fa-trash-alt me-1"></i>Sí, eliminar todo
                         </button>

@@ -105,3 +105,39 @@
         });
     }
 })();
+
+/* CSRF: agrega X-CSRF-Token a las peticiones que modifican datos */
+(function () {
+    function leerCookie(nombre) {
+        var partes = document.cookie ? document.cookie.split('; ') : [];
+        for (var i = 0; i < partes.length; i++) {
+            var par = partes[i].split('=');
+            if (par[0] === nombre) return decodeURIComponent(par.slice(1).join('='));
+        }
+        return '';
+    }
+
+    if (typeof window.fetch !== 'function') return;
+    var fetchOriginal = window.fetch.bind(window);
+
+    window.fetch = function (recurso, opciones) {
+        opciones = opciones || {};
+        var metodo = (opciones.method || (recurso && recurso.method) || 'GET').toUpperCase();
+        var seguro = metodo === 'GET' || metodo === 'HEAD' || metodo === 'OPTIONS';
+        var url;
+        try {
+            url = new URL(typeof recurso === 'string' ? recurso : recurso.url, window.location.origin);
+        } catch (e) {
+            url = null;
+        }
+        if (!seguro && url && url.origin === window.location.origin) {
+            var token = leerCookie('csrf_token');
+            if (token) {
+                var headers = new Headers(opciones.headers || {});
+                if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', token);
+                opciones.headers = headers;
+            }
+        }
+        return fetchOriginal(recurso, opciones);
+    };
+})();

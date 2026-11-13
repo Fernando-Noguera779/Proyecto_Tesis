@@ -414,6 +414,7 @@ sacctmgr modify account {{ acct }} set qos={{ qos }} fairshare={{ share }}</pre>
                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
                     </div>
                     <form action="{{ url_for('agregar_investigador_proyecto', id_proyecto=p.id_proyecto) }}" method="POST">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <div class="modal-body p-4">
                             {% if not p.slurm_account %}
                             <div class="alert alert-warning py-2 px-3 small">

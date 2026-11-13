@@ -10,3 +10,11 @@ fnclust_dev.db
 # Backups de la base de datos (contienen datos sensibles)
 backup_*.sql
 *.sql.bak
+
+# Clave de sesión generada automáticamente y backups con secretos
+.secret_key
+app.py.bak*
+*.bak_*
+
+# Logs locales de pruebas
+test_server_*.log

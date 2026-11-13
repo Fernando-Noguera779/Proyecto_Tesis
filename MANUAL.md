@@ -65,11 +65,22 @@ carga CPU/GPU mensual, trabajos y usuarios).
 
 ## 4. Base de datos (PostgreSQL)
 
-Conexión por defecto en `app.py`:
+La conexión se configura con variables de entorno (`.env`, no versionado). No
+hay credenciales por defecto en el código:
 
-```python
-SQLALCHEMY_DATABASE_URI = 'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC'
+```ini
+DATABASE_URL=            # opcional; tiene prioridad si está definida
+DB_USER=postgres
+DB_PASSWORD=
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=CLUSTER_NIDTEC
 ```
+
+En Windows sin PostgreSQL disponible, la app usa SQLite local
+(`fnclust_dev.db`) solo como respaldo de desarrollo. En Linux/producción
+siempre usa PostgreSQL y la verificación estricta de host key SSH
+(`SSH_STRICT_HOST_KEY=1`).
 
 Tablas (`database_schema.sql`):
 

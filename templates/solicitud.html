@@ -257,6 +257,7 @@
             </div>
 
             <form method="POST" id="solicitudForm">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                 <!-- Sección 1: Datos del Solicitante -->
                 <div class="section-title">
                     <i class="fas fa-user me-2"></i>Datos del Solicitante

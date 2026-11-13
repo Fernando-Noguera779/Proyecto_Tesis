@@ -58,6 +58,7 @@
             </div>
             <form method="POST" action="{{ url_for('admin_errores_limpiar') }}" class="m-0"
                 onsubmit="return confirm('¿Vaciar todo el registro de errores? Esta acción no se puede deshacer.')">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="btn btn-outline-danger btn-sm">
                     <i class="fas fa-trash-can me-1"></i> Vaciar registro
                 </button>

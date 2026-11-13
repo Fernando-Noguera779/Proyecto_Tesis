@@ -316,15 +316,19 @@
                         {% if is_admin %}
                         <div class="btn-action-group mt-1">
                             {% if not s.usuario.es_administrador %}
-                            <a href="{{ url_for('promover_usuario', id=s.usuario.id_usuario) }}"
-                               class="btn-action btn-edit btn-xs" title="Promover a Admin">
-                                <i class="fas fa-crown"></i>
-                            </a>
+                            <form action="{{ url_for('promover_usuario', id=s.usuario.id_usuario) }}" method="POST" class="d-inline">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn-action btn-edit btn-xs" title="Promover a Admin">
+                                    <i class="fas fa-crown"></i>
+                                </button>
+                            </form>
                             {% elif s.usuario.id_usuario != session['user_id'] %}
-                            <a href="{{ url_for('degradar_usuario', id=s.usuario.id_usuario) }}"
-                               class="btn-action btn-delete btn-xs" title="Remover Admin">
-                                <i class="fas fa-user-minus"></i>
-                            </a>
+                            <form action="{{ url_for('degradar_usuario', id=s.usuario.id_usuario) }}" method="POST" class="d-inline">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn-action btn-delete btn-xs" title="Remover Admin">
+                                    <i class="fas fa-user-minus"></i>
+                                </button>
+                            </form>
                             {% endif %}
                         </div>
                         {% endif %}
@@ -387,10 +391,12 @@
                                 title="Autorizar">
                             <i class="fas fa-check"></i>
                         </button>
-                        <a href="{{ url_for('rechazar_solicitud', id=s.id_solicitud) }}"
-                           class="btn-action btn-reject" title="Rechazar">
-                            <i class="fas fa-times"></i>
-                        </a>
+                        <form action="{{ url_for('rechazar_solicitud', id=s.id_solicitud) }}" method="POST" class="d-inline">
+                            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn-action btn-reject" title="Rechazar">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </form>
                         {% endif %}
 
                         {% if can_manage %}
@@ -489,6 +495,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
                 </div>
                 <form action="{{ url_for('aceptar_solicitud', id=s.id_solicitud) }}" method="POST">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                     <div class="modal-body p-4">
                         <div class="glass-card p-3 mb-4" style="border-left:3px solid #10b981">
                             <p class="small text-muted mb-1">Solicitante</p>
@@ -608,6 +615,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
                 </div>
                 <form action="{{ url_for('editar_solicitud', id=s.id_solicitud) }}" method="POST">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                     <div class="modal-body p-4" style="max-height:65vh;overflow-y:auto">
                         <div class="row g-3">
                             <div class="col-12">
@@ -687,6 +695,7 @@
                         <i class="fas fa-times me-1"></i>Cancelar
                     </button>
                     <form action="{{ url_for('borrar_solicitud', id=s.id_solicitud) }}" method="POST" style="display:inline">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-danger px-4">
                             <i class="fas fa-trash-alt me-1"></i>Eliminar
                         </button>
@@ -950,9 +959,12 @@
                     <p class="text-muted x-small mb-0">Haz clic en "Extender sesión" para continuar trabajando sin interrupción.</p>
                 </div>
                 <div class="modal-footer border-0 px-4 pb-4 pt-0 justify-content-center gap-3">
-                    <a href="/logout" class="btn btn-outline-secondary px-4">
-                        <i class="fas fa-sign-out-alt me-1"></i>Cerrar sesión
-                    </a>
+                    <form action="{{ url_for('logout') }}" method="POST" class="d-inline m-0">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-outline-secondary px-4">
+                            <i class="fas fa-sign-out-alt me-1"></i>Cerrar sesión
+                        </button>
+                    </form>
                     <button id="btnExtenderSesion" type="button" class="btn px-4" style="background:rgba(99,102,241,0.8);color:#fff;border:none">
                         <i class="fas fa-hourglass-half me-1"></i>Extender sesión
                     </button>
@@ -1033,6 +1045,7 @@
                 <div class="modal-footer border-0 px-4 pb-4 pt-0 gap-2 justify-content-center">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
                     <form action="/solicitudes/borrar-todas" method="POST" style="display:inline">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-danger px-4">
                             <i class="fas fa-trash-alt me-1"></i>Sí, eliminar todo
                         </button>

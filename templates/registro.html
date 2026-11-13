@@ -44,6 +44,7 @@
         {% endwith %}
 
         <form action="/registro" method="POST">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
             <div class="mb-4">
                 <label class="form-label fw-bold">Nombre y Apellido Completo</label>
                 <input type="text" name="nombre" class="form-control form-control-premium" placeholder="Juan Pérez"

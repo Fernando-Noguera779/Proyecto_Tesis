@@ -101,12 +101,14 @@
                             </td>
                             {% if is_admin %}
                             <td class="text-end pe-4">
-                                <a href="{{ url_for('eliminar_noticia', id=noticia.id_noticia) }}"
-                                   class="btn btn-outline-danger btn-sm border-0 bg-danger bg-opacity-10"
-                                   title="Eliminar Noticia"
-                                   onclick="return confirm('¿Eliminar esta noticia?')">
-                                    <i class="fas fa-trash-alt"></i>
-                                </a>
+                                <form action="{{ url_for('eliminar_noticia', id=noticia.id_noticia) }}" method="POST" class="d-inline m-0"
+                                      onsubmit="return confirm('¿Eliminar esta noticia?')">
+                                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-outline-danger btn-sm border-0 bg-danger bg-opacity-10"
+                                            title="Eliminar Noticia">
+                                        <i class="fas fa-trash-alt"></i>
+                                    </button>
+                                </form>
                             </td>
                             {% endif %}
                         </tr>
@@ -133,6 +135,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <form action="{{ url_for('crear_noticia') }}" method="POST">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                     <div class="modal-body">
                         <div class="mb-3">
                             <label class="form-label small fw-bold">Título</label>

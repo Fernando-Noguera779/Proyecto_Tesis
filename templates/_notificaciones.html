@@ -8,7 +8,10 @@
                 <div class="dropdown-menu glass-card border-0 shadow-lg p-0 notif-dropdown">
                     <div class="p-3 border-bottom border-secondary border-opacity-25 d-flex justify-content-between align-items-center">
                         <h6 class="mb-0 fw-bold text-white">Notificaciones</h6>
-                        <a href="/notificaciones/limpiar" class="x-small text-primary text-decoration-none">Marcar como leídas</a>
+                        <form action="{{ url_for('limpiar_notificaciones') }}" method="POST" class="d-inline m-0">
+                            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="x-small text-primary text-decoration-none bg-transparent border-0 p-0">Marcar como leídas</button>
+                        </form>
                     </div>
                     <div class="notif-list">
                         {% for n in unread_notifs %}

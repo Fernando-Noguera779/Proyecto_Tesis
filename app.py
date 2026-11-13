@@ -23,6 +23,12 @@ import select
 import struct
 from werkzeug.utils import secure_filename
 from markupsafe import escape
+
+try:
+    from PIL import Image
+    _HAS_PIL = True
+except ImportError:  # pragma: no cover
+    _HAS_PIL = False
 from sqlalchemy.orm import selectinload
 from flask_socketio import SocketIO, emit
 import smtplib
@@ -59,6 +65,33 @@ except ImportError:
 IS_WINDOWS = os.name == 'nt'
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
+def _cargar_env_local():
+    """Carga BASE_DIR/.env sin dependencias externas.
+
+    Las variables ya definidas en el entorno tienen prioridad. El archivo
+    .env está en .gitignore y es el único lugar donde deben vivir secretos.
+    """
+    ruta = os.path.join(BASE_DIR, '.env')
+    if not os.path.isfile(ruta):
+        return
+    try:
+        with open(ruta, 'r', encoding='utf-8') as fh:
+            for linea in fh:
+                linea = linea.strip()
+                if not linea or linea.startswith('#') or '=' not in linea:
+                    continue
+                clave, valor = linea.split('=', 1)
+                clave = clave.strip()
+                valor = valor.strip().strip('"').strip("'")
+                if clave:
+                    os.environ.setdefault(clave, valor)
+    except OSError:
+        pass
+
+
+_cargar_env_local()
+
 # En Windows la consola usa cp1252 por defecto y cualquier emoji o caracter
 # fuera de esa tabla en un print lanza UnicodeEncodeError. Eso rompía el
 # envío de correos (el print de éxito/error abortaba la petición con 500).
@@ -78,13 +111,60 @@ if not hasattr(RequestContext, '_session_setter'):
     RequestContext._session_setter = True
 
 app = Flask(__name__)
-app.secret_key = 'cluster_nidtec_secret'
 
-# ── Tiempo de sesión ────────────────────────────────────────────────
-app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=2)
+
+def _obtener_secret_key():
+    """SECRET_KEY desde el entorno; si falta, se genera una y se persiste.
+
+    Nunca se usa una clave hardcodeada: eso permitía forjar sesiones y
+    tokens de recuperación de contraseña (ver auditoría C1).
+    """
+    clave = (os.environ.get('SECRET_KEY') or '').strip()
+    if len(clave) >= 32:
+        return clave
+    if clave:
+        print('[SEGURIDAD] SECRET_KEY demasiado corta; se ignora.', file=sys.stderr)
+
+    ruta = os.path.join(BASE_DIR, '.secret_key')
+    try:
+        if os.path.isfile(ruta):
+            with open(ruta, 'r', encoding='utf-8') as fh:
+                guardada = fh.read().strip()
+            if len(guardada) >= 32:
+                return guardada
+        nueva = secrets.token_hex(32)
+        with open(ruta, 'w', encoding='utf-8') as fh:
+            fh.write(nueva)
+        try:
+            os.chmod(ruta, 0o600)
+        except OSError:
+            pass
+        print('[SEGURIDAD] SECRET_KEY generada en .secret_key (agregala a .env).',
+              file=sys.stderr)
+        return nueva
+    except OSError:
+        # Último recurso: clave efímera (las sesiones se invalidan al reiniciar).
+        print('[SEGURIDAD] No se pudo persistir la SECRET_KEY; usando una efímera.',
+              file=sys.stderr)
+        return secrets.token_hex(32)
+
+
+app.secret_key = _obtener_secret_key()
+
+# ── Cookies y sesión ────────────────────────────────────────────────
+app.config.update(
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    # Activar con SESSION_COOKIE_SECURE=1 cuando se sirva por HTTPS.
+    SESSION_COOKIE_SECURE=(os.environ.get('SESSION_COOKIE_SECURE', '0').strip() == '1'),
+    MAX_CONTENT_LENGTH=int(os.environ.get('MAX_CONTENT_LENGTH') or 5 * 1024 * 1024),
+)
 SESSION_ADMIN_MIN = 20
 SESSION_USER_MIN = 40
 WARNING_SECONDS = 60
+PASSWORD_MIN_LEN = int(os.environ.get('PASSWORD_MIN_LEN') or 10)
+DEBUG = (os.environ.get('FLASK_DEBUG', '0').strip() == '1')
 
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -97,10 +177,21 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 #   2. En Windows: PostgreSQL local si el puerto 5432 responde; si no,
 #      SQLite local (solo como respaldo para desarrollo sin PostgreSQL).
 #   3. En Linux/producción: PostgreSQL.
-_PG_POR_DEFECTO = 'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC'
+# Las credenciales se leen del entorno (.env); no hay contraseñas por defecto.
 _SQLITE_POR_DEFECTO = (
     'sqlite:///' + os.path.join(BASE_DIR, 'fnclust_dev.db').replace('\\', '/')
 )
+
+
+def _url_postgres():
+    from urllib.parse import quote_plus
+    usuario = os.environ.get('DB_USER') or 'postgres'
+    password = os.environ.get('DB_PASSWORD') or ''
+    host = os.environ.get('DB_HOST') or 'localhost'
+    puerto = os.environ.get('DB_PORT') or '5432'
+    nombre = os.environ.get('DB_NAME') or 'CLUSTER_NIDTEC'
+    return (f"postgresql://{usuario}:{quote_plus(password)}"
+            f"@{host}:{puerto}/{nombre}")
 
 
 def _elegir_base_de_datos():
@@ -108,11 +199,11 @@ def _elegir_base_de_datos():
     if url:
         return url
     if not IS_WINDOWS:
-        return _PG_POR_DEFECTO
+        return _url_postgres()
     try:
         # Preferir PostgreSQL cuando el servidor local está disponible.
         with socket.create_connection(('127.0.0.1', 5432), timeout=1):
-            return _PG_POR_DEFECTO
+            return _url_postgres()
     except OSError:
         return _SQLITE_POR_DEFECTO
 
@@ -133,14 +224,13 @@ else:
     app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {}
 
 # ── Configuración de correo SMTP (Gmail / cualquier SMTP) ─────────────
-# Se usa `or` a propósito: si la variable de entorno existe pero está vacía,
-# se cae al valor por defecto en vez de intentar autenticar con "".
+# Sin credenciales por defecto: se leen de .env / variables de entorno.
 SMTP_SERVER = os.environ.get('SMTP_SERVER') or 'smtp.gmail.com'
 SMTP_PORT = int(os.environ.get('SMTP_PORT') or 587)
-SMTP_USERNAME = os.environ.get('SMTP_USERNAME') or 'fernandogustavonogueratorres@gmail.com'
-SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD') or 'gcvmswgcpzdizvdu'
+SMTP_USERNAME = (os.environ.get('SMTP_USERNAME') or '').strip()
+SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD') or ''
 SMTP_FROM = os.environ.get('SMTP_FROM') or (
-    'FNClust System <fernandogustavonogueratorres@gmail.com>'
+    f'FNClust System <{SMTP_USERNAME}>' if SMTP_USERNAME else 'FNClust System'
 )
 # SSL directo (puerto 465) o STARTTLS (587). Se puede forzar con SMTP_USE_SSL.
 SMTP_USE_SSL = (
@@ -161,7 +251,15 @@ serializer = URLSafeTimedSerializer(app.secret_key, salt='password-reset')
 db = SQLAlchemy(app)
 bcrypt = Bcrypt(app)
 
-_socketio_kwargs = {'cors_allowed_origins': '*'}
+# CORS de Socket.IO: por defecto solo mismo origen. Si hace falta otro
+# origen, definirlo explícitamente en SOCKETIO_ALLOWED_ORIGINS (lista por comas).
+_origenes_socketio = [
+    o.strip() for o in (os.environ.get('SOCKETIO_ALLOWED_ORIGINS') or '').split(',')
+    if o.strip()
+]
+_socketio_kwargs = {}
+if _origenes_socketio:
+    _socketio_kwargs['cors_allowed_origins'] = _origenes_socketio
 if IS_WINDOWS:
     # eventlet/gevent dan problemas en Windows; usar el servidor de hilos.
     _socketio_kwargs['async_mode'] = 'threading'
@@ -174,31 +272,63 @@ _active_terminals_lock = threading.Lock()
 # ═══════════════════════════════════════════════════════════════════════
 #   CREDENCIALES SSH (apuntando al contenedor Docker de ARANDU)
 # ═══════════════════════════════════════════════════════════════════════
-SSH_CREDENTIALS = {
-    'fernandogustavonogueratorres@fpuna.edu.py': {
-        'host': 'localhost',
-        'port': 3022,
-        'username': 'root',
-        'password': 'root'
-    },
-    'test@pol.una.py': {
-        'host': 'localhost',
-        'port': 3022,
-        'username': 'root',
-        'password': 'root'
-    }
-}
+SSH_HOST = os.environ.get('SSH_HOST') or '127.0.0.1'
+SSH_PORT = int(os.environ.get('SSH_PORT') or 3022)
+SSH_USER = (os.environ.get('SSH_USER') or '').strip()
+SSH_PASSWORD = os.environ.get('SSH_PASSWORD') or ''
+SSH_KEY_PATH = os.environ.get('SSH_KEY_PATH') or ''
+SSH_KNOWN_HOSTS = os.environ.get('SSH_KNOWN_HOSTS') or os.path.join(
+    os.path.expanduser('~'), '.ssh', 'known_hosts'
+)
+SSH_STRICT_HOST_KEY = (os.environ.get('SSH_STRICT_HOST_KEY', '1').strip() == '1')
+SSH_TIMEOUT = int(os.environ.get('SSH_TIMEOUT') or 10)
 
-def get_user_ssh_config(user_email):
-    """Devuelve las credenciales. Si no coincide el correo, usa las de Docker por defecto para la demo."""
-    if user_email in SSH_CREDENTIALS:
-        return SSH_CREDENTIALS[user_email]
+
+def get_user_ssh_config(user_email=None):
+    """Credenciales SSH explícitas del entorno.
+
+    Ya no existe un fallback root/root para cualquier correo: si el operador
+    no configura SSH_USER y una credencial, la terminal queda deshabilitada.
+    """
+    if not SSH_USER or not (SSH_PASSWORD or SSH_KEY_PATH):
+        return None
     return {
-        'host': 'localhost',
-        'port': 3022,
-        'username': 'root',
-        'password': 'root'
+        'host': SSH_HOST,
+        'port': SSH_PORT,
+        'username': SSH_USER,
+        'password': SSH_PASSWORD,
+        'key_filename': SSH_KEY_PATH or None,
     }
+
+
+def _ssh_connect(config, timeout=None):
+    """Abre una conexión SSH con verificación de host key configurable."""
+    cliente = paramiko.SSHClient()
+    try:
+        if SSH_KNOWN_HOSTS and os.path.isfile(SSH_KNOWN_HOSTS):
+            cliente.load_host_keys(SSH_KNOWN_HOSTS)
+        else:
+            cliente.load_system_host_keys()
+    except Exception:
+        pass
+    if SSH_STRICT_HOST_KEY:
+        cliente.set_missing_host_key_policy(paramiko.RejectPolicy())
+    else:
+        cliente.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    kwargs = {
+        'hostname': config['host'],
+        'port': int(config.get('port') or 22),
+        'username': config['username'],
+        'timeout': timeout or SSH_TIMEOUT,
+        'banner_timeout': timeout or SSH_TIMEOUT,
+    }
+    if config.get('key_filename'):
+        kwargs['key_filename'] = config['key_filename']
+        kwargs['look_for_keys'] = False
+    if config.get('password'):
+        kwargs['password'] = config['password']
+    cliente.connect(**kwargs)
+    return cliente
 
 def usuario_tiene_acceso_terminal(user_id):
     """Verifica si el usuario tiene una solicitud ACEPTADA con acceso_nodos activo."""
@@ -467,7 +597,7 @@ class Configuracion(db.Model):
     slurm_hmac_secret = db.Column(db.String(255), nullable=True)
     arandu_host = db.Column(db.String(100), default='192.168.1.9')
     arandu_user = db.Column(db.String(100), default='fnoguera')
-    arandu_password = db.Column(db.String(255), default='.fnoguera2026.')
+    arandu_password = db.Column(db.String(255), default='')
     slurm_container = db.Column(db.String(100), default='slurmctld')
     slurm_default_fairshare = db.Column(db.Integer, default=50)
     slurm_default_maxwall = db.Column(db.String(20), default='07-00:00:00')
@@ -700,6 +830,242 @@ def verificar_sesion_expirada():
 def get_session_timeout_minutes(is_admin):
     return SESSION_ADMIN_MIN if is_admin else SESSION_USER_MIN
 
+
+# ═══════════════════════════════════════════════════════════════════════
+#   SEGURIDAD: CSRF, CAPTCHA SERVIDOR, RATE LIMITING Y CONTRASEÑAS
+# ═══════════════════════════════════════════════════════════════════════
+
+_CSRF_SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS', 'TRACE'}
+_CSRF_EXEMPT_ENDPOINTS = {'api_slurm_push', 'static'}
+_CSRF_FIELD = '_csrf_token'
+_CSRF_HEADER = 'X-CSRF-Token'
+
+
+def _csrf_token():
+    token = session.get('_csrf_token')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['_csrf_token'] = token
+    return token
+
+
+@app.context_processor
+def inject_csrf():
+    return {'csrf_token': _csrf_token, 'csrf_field': _CSRF_FIELD}
+
+
+@app.before_request
+def _preparar_csrf():
+    if request.endpoint == 'static' or request.path.startswith('/static/'):
+        return
+    _csrf_token()
+
+
+@app.before_request
+def _validar_csrf():
+    """Protege todos los POST/PUT/PATCH/DELETE con token por sesión."""
+    if request.method in _CSRF_SAFE_METHODS:
+        return
+    if request.endpoint in _CSRF_EXEMPT_ENDPOINTS:
+        # /api/slurm/push se autentica con firma HMAC, no con cookies.
+        return
+    if request.endpoint is None:
+        return
+    enviado = (
+        request.form.get(_CSRF_FIELD)
+        or request.headers.get(_CSRF_HEADER)
+        or request.headers.get('X-CSRFToken')
+        or ''
+    )
+    esperado = session.get('_csrf_token') or ''
+    if not esperado or not enviado or not hmac.compare_digest(str(enviado), str(esperado)):
+        if request.path.startswith('/api/') or request.is_json:
+            return jsonify({'error': 'CSRF token inválido o ausente'}), 400
+        return render_template(
+            'error.html', registro=None, codigo=400,
+            mensaje='Solicitud rechazada por seguridad (token CSRF inválido). '
+                    'Recargá la página e intentá nuevamente.'
+        ), 400
+
+
+@app.after_request
+def _cabeceras_seguridad(response):
+    token = session.get('_csrf_token')
+    if token:
+        response.set_cookie(
+            'csrf_token', token,
+            secure=app.config.get('SESSION_COOKIE_SECURE', False),
+            httponly=False, samesite='Lax',
+        )
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    response.headers.setdefault(
+        'Permissions-Policy', 'geolocation=(), microphone=(), camera=()'
+    )
+    response.headers.setdefault(
+        'Content-Security-Policy',
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com "
+        "https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:; "
+        "img-src 'self' data: blob: https://ui-avatars.com; "
+        "connect-src 'self' ws: wss:; "
+        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+    )
+    if app.config.get('SESSION_COOKIE_SECURE'):
+        response.headers.setdefault(
+            'Strict-Transport-Security', 'max-age=31536000; includeSubDomains'
+        )
+    return response
+
+
+# ── Captcha con estado del lado servidor ──────────────────────────────
+# La respuesta ya no viaja en la cookie de sesión (antes era legible por el
+# cliente y anulaba el captcha). La cookie solo guarda un nonce aleatorio.
+_captcha_store = {}
+_captcha_lock = threading.Lock()
+CAPTCHA_TTL = int(os.environ.get('CAPTCHA_TTL') or 600)
+
+
+def _nueva_captcha():
+    num1 = random.randint(1, 9)
+    num2 = random.randint(1, 9)
+    nonce = secrets.token_urlsafe(18)
+    ahora = time.time()
+    with _captcha_lock:
+        for clave, (_, expira) in list(_captcha_store.items()):
+            if expira < ahora:
+                _captcha_store.pop(clave, None)
+        _captcha_store[nonce] = (num1 + num2, ahora + CAPTCHA_TTL)
+    session['captcha_nonce'] = nonce
+    return num1, num2
+
+
+def _captcha_valido(respuesta):
+    nonce = session.pop('captcha_nonce', None)
+    if not nonce:
+        return False
+    with _captcha_lock:
+        item = _captcha_store.pop(nonce, None)
+    if not item:
+        return False
+    valor, expira = item
+    if expira < time.time():
+        return False
+    try:
+        return int(respuesta) == int(valor)
+    except (TypeError, ValueError):
+        return False
+
+
+# ── Rate limiting de login y recuperación ─────────────────────────────
+_intentos_login = {}
+_intentos_lock = threading.Lock()
+LOGIN_MAX_FALLOS = int(os.environ.get('LOGIN_MAX_FALLOS') or 5)
+LOGIN_MAX_IP = int(os.environ.get('LOGIN_MAX_IP') or 20)
+LOGIN_VENTANA = int(os.environ.get('LOGIN_VENTANA') or 900)
+
+
+def _ip_cliente():
+    return request.remote_addr or 'desconocida'
+
+
+def _clave_intentos(ip, correo):
+    return f"{ip}|{(correo or '').strip().lower()}"
+
+
+def _login_bloqueado(ip, correo):
+    ahora = time.time()
+    pares = (
+        (_clave_intentos(ip, correo), LOGIN_MAX_FALLOS),
+        (f"{ip}|*", LOGIN_MAX_IP),
+    )
+    with _intentos_lock:
+        for clave, limite in pares:
+            dato = _intentos_login.get(clave)
+            if not dato:
+                continue
+            fallos, desde = dato
+            if ahora - desde > LOGIN_VENTANA:
+                _intentos_login.pop(clave, None)
+                continue
+            if fallos >= limite:
+                return int(LOGIN_VENTANA - (ahora - desde))
+    return 0
+
+
+def _registrar_fallo_login(ip, correo):
+    ahora = time.time()
+    with _intentos_lock:
+        for clave in (_clave_intentos(ip, correo), f"{ip}|*"):
+            fallos, desde = _intentos_login.get(clave, (0, ahora))
+            if ahora - desde > LOGIN_VENTANA:
+                fallos, desde = 0, ahora
+            _intentos_login[clave] = (fallos + 1, desde)
+
+
+def _registrar_fallo_ip(ip):
+    """Cuenta fallos anónimos (captcha) solo por IP.
+
+    No se usa la clave por correo a propósito: si un atacante pudiera contar
+    fallos contra un correo ajeno, podría bloquear la cuenta de la víctima.
+    """
+    ahora = time.time()
+    clave = f"{ip}|*"
+    with _intentos_lock:
+        fallos, desde = _intentos_login.get(clave, (0, ahora))
+        if ahora - desde > LOGIN_VENTANA:
+            fallos, desde = 0, ahora
+        _intentos_login[clave] = (fallos + 1, desde)
+
+
+def _limpiar_fallos_login(ip, correo):
+    with _intentos_lock:
+        _intentos_login.pop(_clave_intentos(ip, correo), None)
+
+
+# ── Límite para solicitudes de recuperación de contraseña ─────────────
+_intentos_reset = {}
+RESET_MAX = int(os.environ.get('RESET_MAX') or 5)
+RESET_VENTANA = 3600
+
+
+def _reset_bloqueado(ip, correo):
+    ahora = time.time()
+    clave = f"{ip}|{(correo or '').strip().lower()}"
+    with _intentos_lock:
+        fallos, desde = _intentos_reset.get(clave, (0, ahora))
+        if ahora - desde > RESET_VENTANA:
+            _intentos_reset.pop(clave, None)
+            return 0
+        if fallos >= RESET_MAX:
+            return int(RESET_VENTANA - (ahora - desde))
+    return 0
+
+
+def _registrar_reset(ip, correo):
+    ahora = time.time()
+    clave = f"{ip}|{(correo or '').strip().lower()}"
+    with _intentos_lock:
+        fallos, desde = _intentos_reset.get(clave, (0, ahora))
+        if ahora - desde > RESET_VENTANA:
+            fallos, desde = 0, ahora
+        _intentos_reset[clave] = (fallos + 1, desde)
+
+
+def _password_valida(password):
+    """Devuelve None si es válida o el mensaje de error."""
+    if not password or len(password) < PASSWORD_MIN_LEN:
+        return f'La contraseña debe tener al menos {PASSWORD_MIN_LEN} caracteres.'
+    if len(password) > 128:
+        return 'La contraseña no puede superar los 128 caracteres.'
+    if not re.search(r'[A-Za-z]', password) or not re.search(r'\d', password):
+        return 'La contraseña debe incluir al menos una letra y un número.'
+    return None
+
+
 # --- Rutas ---
 
 @app.route('/')
@@ -710,32 +1076,34 @@ def index():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        try:
-            user_answer = int(request.form.get('captcha_answer', 0))
-        except ValueError:
-            user_answer = 0
+        correo = (request.form.get('correo') or '').strip()
+        ip = _ip_cliente()
+        espera = _login_bloqueado(ip, correo)
+        if espera:
+            flash(f'Demasiados intentos fallidos. Esperá {max(1, espera // 60)} minuto(s).', 'danger')
+            num1, num2 = _nueva_captcha()
+            return render_template('login.html', num1=num1, num2=num2), 429
 
-        correct_answer = session.get('captcha_result')
-
-        if correct_answer is None or user_answer != correct_answer:
+        if not _captcha_valido(request.form.get('captcha_answer')):
+            _registrar_fallo_ip(ip)
             flash('Captcha incorrecto. Por favor, resuelva la suma.', 'danger')
-            return redirect(url_for('login'))
+            num1, num2 = _nueva_captcha()
+            return render_template('login.html', num1=num1, num2=num2), 400
 
-        correo = request.form.get('correo')
-        password = request.form.get('password')
-
+        password = request.form.get('password') or ''
         usuario = Usuario.query.filter_by(correo_electronico=correo).first()
 
         if usuario and bcrypt.check_password_hash(usuario.password_hash, password):
+            _limpiar_fallos_login(ip, correo)
+            session.clear()  # evita fijación de sesión
             session.permanent = True
             session['user_id'] = usuario.id_usuario
             session['user_name'] = usuario.nombre_apellido
             session['user_email'] = usuario.correo_electronico
             session['is_admin'] = usuario.es_administrador
+            session['_csrf_token'] = secrets.token_urlsafe(32)
             timeout_min = get_session_timeout_minutes(usuario.es_administrador)
             session['session_expires_at'] = (datetime.now() + timedelta(minutes=timeout_min)).timestamp()
-
-            session.pop('captcha_result', None)
 
             # ✅ ENVIAR CORREO DE BIENVENIDA
             cuerpo_bienvenida = f"""
@@ -757,25 +1125,26 @@ def login():
 
             flash(f'¡Bienvenido de vuelta, {usuario.nombre_apellido}!', 'success')
             return redirect(url_for('dashboard'))
-        else:
-            flash('Correo electrónico o contraseña incorrectos.', 'danger')
 
-            num1 = random.randint(1, 9)
-            num2 = random.randint(1, 9)
-            session['captcha_result'] = num1 + num2
-            return render_template('login.html', num1=num1, num2=num2)
+        _registrar_fallo_login(ip, correo)
+        flash('Correo electrónico o contraseña incorrectos.', 'danger')
+        num1, num2 = _nueva_captcha()
+        return render_template('login.html', num1=num1, num2=num2), 401
 
-    num1 = random.randint(1, 9)
-    num2 = random.randint(1, 9)
-    session['captcha_result'] = num1 + num2
-
+    num1, num2 = _nueva_captcha()
     return render_template('login.html', num1=num1, num2=num2)
 
 
 @app.route('/recuperar_password', methods=['GET', 'POST'])
 def recuperar_password():
     if request.method == 'POST':
-        correo = request.form.get('correo')
+        correo = (request.form.get('correo') or '').strip()
+        ip = _ip_cliente()
+        if _reset_bloqueado(ip, correo):
+            # Misma respuesta genérica: no revelar si el correo existe.
+            flash('Si el correo existe en el sistema, se han enviado las instrucciones de recuperación.', 'info')
+            return redirect(url_for('login'))
+        _registrar_reset(ip, correo)
         usuario = Usuario.query.filter_by(correo_electronico=correo).first()
         if usuario:
             token = serializer.dumps(usuario.id_usuario)
@@ -806,13 +1175,14 @@ def reset_password(token):
         flash('El enlace de recuperación ha expirado o es inválido.', 'danger')
         return redirect(url_for('login'))
     if request.method == 'POST':
-        password = request.form.get('password')
-        confirm = request.form.get('confirm_password')
+        password = request.form.get('password') or ''
+        confirm = request.form.get('confirm_password') or ''
         if password != confirm:
             flash('Las contraseñas no coinciden.', 'danger')
             return render_template('reset_password.html', token=token)
-        if len(password) < 6:
-            flash('La contraseña debe tener al menos 6 caracteres.', 'danger')
+        error_password = _password_valida(password)
+        if error_password:
+            flash(error_password, 'danger')
             return render_template('reset_password.html', token=token)
         usuario = db.session.get(Usuario, user_id)
         if not usuario:
@@ -825,7 +1195,7 @@ def reset_password(token):
     return render_template('reset_password.html', token=token)
 
 
-@app.route('/test-correo')
+@app.route('/test-correo', methods=['POST'])
 def test_correo():
     if 'user_id' not in session:
         return redirect(url_for('index'))
@@ -843,9 +1213,18 @@ def test_correo():
 @app.route('/registro', methods=['GET', 'POST'])
 def registro():
     if request.method == 'POST':
-        nombre = request.form.get('nombre')
-        correo = request.form.get('correo')
-        password = request.form.get('password')
+        nombre = (request.form.get('nombre') or '').strip()
+        correo = (request.form.get('correo') or '').strip().lower()
+        password = request.form.get('password') or ''
+
+        if len(nombre) < 3 or '@' not in correo:
+            flash('Ingresá un nombre válido y un correo electrónico válido.', 'danger')
+            return redirect(url_for('registro'))
+
+        error_password = _password_valida(password)
+        if error_password:
+            flash(error_password, 'danger')
+            return redirect(url_for('registro'))
 
         if Usuario.query.filter_by(correo_electronico=correo).first():
             flash('El correo ya está registrado', 'danger')
@@ -1024,7 +1403,7 @@ def nueva_solicitud():
         except Exception as e:
             registrar_error(e, contexto='nueva_solicitud: guardar solicitud en la BD')
             db.session.rollback()
-            flash(f'Error al enviar solicitud: {str(e)}', 'danger')
+            flash('Error al enviar la solicitud. Intentá nuevamente o contactá al administrador.', 'danger')
 
         return redirect(url_for('dashboard'))
 
@@ -2386,7 +2765,7 @@ def agregar_investigador_proyecto(id_proyecto):
     return redirect(url_for('proyectos'))
 
 
-@app.route('/solicitud/<int:id>/rechazar')
+@app.route('/solicitud/<int:id>/rechazar', methods=['POST'])
 def rechazar_solicitud(id):
     if 'user_id' not in session or not session.get('is_admin'):
         flash('Acceso no autorizado', 'danger')
@@ -2441,6 +2820,32 @@ def borrar_solicitud(id):
     return redirect(url_for('dashboard'))
 
 
+@app.route('/solicitudes/borrar-todas', methods=['POST'])
+def borrar_todas_solicitudes():
+    """Elimina todas las solicitudes y sus datos asociados (solo admin).
+
+    La ruta faltaba: los formularios de dashboard.html y cargar_csv.html
+    apuntaban a una URL inexistente (404).
+    """
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    try:
+        ParticipacionProyecto.query.delete()
+        Proyecto.query.delete()
+        SolicitudAprobada.query.delete()
+        HistorialSolicitud.query.delete()
+        Solicitud.query.delete()
+        db.session.commit()
+        flash('Todas las solicitudes y sus datos asociados fueron eliminados.', 'info')
+    except Exception as e:
+        db.session.rollback()
+        registrar_error(e, contexto='borrar_todas_solicitudes')
+        flash('No se pudieron eliminar todas las solicitudes.', 'danger')
+    return redirect(url_for('dashboard'))
+
+
 @app.route('/solicitud/<int:id>/editar', methods=['POST'])
 def editar_solicitud(id):
     if 'user_id' not in session:
@@ -2485,7 +2890,7 @@ def editar_solicitud(id):
     except Exception as e:
         registrar_error(e, contexto='editar_solicitud: actualizar solicitud')
         db.session.rollback()
-        flash(f'Error al editar solicitud: {str(e)}', 'danger')
+        flash('No se pudo actualizar la solicitud. Verificá los datos e intentá nuevamente.', 'danger')
 
     return redirect(url_for('dashboard'))
 
@@ -3253,15 +3658,7 @@ def recursos():
 
     if ssh_config:
         try:
-            ssh = paramiko.SSHClient()
-            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            ssh.connect(
-                hostname=ssh_config['host'],
-                port=ssh_config.get('port', 22),
-                username=ssh_config['username'],
-                password=ssh_config['password'],
-                timeout=10
-            )
+            ssh = _ssh_connect(ssh_config, timeout=10)
             stdin, stdout, stderr = ssh.exec_command("top -bn1 | grep 'Cpu(s)' | awk '{print $2}'", timeout=10)
             cpu_live = float(stdout.read().decode().strip() or 0)
             stdin, stdout, stderr = ssh.exec_command("nproc", timeout=10)
@@ -3354,8 +3751,9 @@ def cambiar_password():
         flash('La contraseña actual no es correcta', 'danger')
         return redirect(url_for('perfil'))
 
-    if len(nueva) < 6:
-        flash('La nueva contraseña debe tener al menos 6 caracteres', 'danger')
+    error_password = _password_valida(nueva)
+    if error_password:
+        flash(error_password, 'danger')
         return redirect(url_for('perfil'))
 
     if confirmar is not None and nueva != confirmar:
@@ -3398,7 +3796,7 @@ def lista_usuarios():
     return render_template('usuarios.html', usuarios=db_usuarios, is_admin=True, unread_count=unread_count, unread_notifs=unread_notifs)
 
 
-@app.route('/enviar-bienvenida-todos')
+@app.route('/enviar-bienvenida-todos', methods=['POST'])
 def enviar_bienvenida_todos():
     if 'user_id' not in session or not session.get('is_admin'):
         flash('Acceso no autorizado', 'danger')
@@ -3433,7 +3831,7 @@ def enviar_bienvenida_todos():
     return redirect(url_for('lista_usuarios'))
 
 
-@app.route('/promover/<int:id>')
+@app.route('/promover/<int:id>', methods=['POST'])
 def promover_usuario(id):
     if 'user_id' not in session or not session.get('is_admin'):
         flash('Acceso no autorizado', 'danger')
@@ -3451,7 +3849,7 @@ def promover_usuario(id):
     return redirect(url_for('lista_usuarios'))
 
 
-@app.route('/degradar/<int:id>')
+@app.route('/degradar/<int:id>', methods=['POST'])
 def degradar_usuario(id):
     if 'user_id' not in session or not session.get('is_admin'):
         flash('Acceso no autorizado', 'danger')
@@ -3561,7 +3959,7 @@ def crear_noticia():
     return redirect(url_for('noticias'))
 
 
-@app.route('/noticias/eliminar/<int:id>')
+@app.route('/noticias/eliminar/<int:id>', methods=['POST'])
 def eliminar_noticia(id):
     if 'user_id' not in session:
         return redirect(url_for('login'))
@@ -3580,7 +3978,7 @@ def eliminar_noticia(id):
     return redirect(url_for('noticias'))
 
 
-@app.route('/notificaciones/limpiar')
+@app.route('/notificaciones/limpiar', methods=['POST'])
 def limpiar_notificaciones():
     if 'user_id' not in session:
         return redirect(url_for('login'))
@@ -3638,6 +4036,10 @@ def enviar_correo(destinatario, asunto, cuerpo_html, _servidor=None):
     """
     if not destinatario:
         _log_correo("Sin destinatario: no se envía nada.")
+        return False
+
+    if not SMTP_USERNAME or not SMTP_PASSWORD:
+        _log_correo("SMTP no configurado (SMTP_USERNAME/SMTP_PASSWORD): correo omitido.")
         return False
 
     servidor = _servidor
@@ -3769,24 +4171,31 @@ def terminal_exec():
     if not ssh_config:
         return jsonify({'error': 'No tienes credenciales SSH asignadas.'}), 403
 
-    command = request.json.get('command', '')
+    command = (request.json or {}).get('command', '')
     if not command.strip():
         return jsonify({'output': ''})
 
-    blocked = ['rm -rf', 'mkfs', 'dd if=', 'shutdown', 'reboot']
-    if any(cmd in command.lower() for cmd in blocked):
+    # Defensa en profundidad. La barrera real es el aislamiento del contenedor:
+    # esta lista no debe considerarse un control de seguridad completo.
+    normalizado = ' '.join(command.lower().split())
+    patrones_bloqueados = (
+        r'\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r',
+        r'\bmkfs(\.|\s|$)',
+        r'\bdd\b[^\n]*\bof=/dev/',
+        r'\bshutdown\b|\breboot\b|\bpoweroff\b|\binit\s+0\b',
+        r'\bchmod\s+-R\s+777\s+/',
+        r'\bchown\s+-R\s+[^ ]+\s+/',
+        r':\(\)\s*\{',                       # fork bomb
+        r'\b(curl|wget)\b[^\n]*\|\s*(ba|z)?sh\b',
+        r'\bhistory\s+-c\b',
+        r'\bkill(all)?\s+-9\s+1\b',
+        r'\bsudo\b',
+    )
+    if any(re.search(patron, normalizado) for patron in patrones_bloqueados):
         return jsonify({'output': 'Comando bloqueado por seguridad\n'})
 
     try:
-        ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        ssh.connect(
-            hostname=ssh_config['host'],
-            port=ssh_config.get('port', 22),
-            username=ssh_config['username'],
-            password=ssh_config['password'],
-            timeout=10
-        )
+        ssh = _ssh_connect(ssh_config, timeout=10)
         stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
         output = stdout.read().decode('utf-8', errors='replace')
         error = stderr.read().decode('utf-8', errors='replace')
@@ -3798,11 +4207,39 @@ def terminal_exec():
         return jsonify({'output': output})
     except Exception as e:
         registrar_error(e, contexto='/terminal/exec: error')
-        return jsonify({'output': f'Error: {str(e)}\n'})
+        return jsonify({'output': 'No se pudo ejecutar el comando en el clúster.\n'})
 
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def _guardar_imagen(file, destino, max_px=6000):
+    """Valida y re-codifica una imagen para neutralizar payloads embebidos.
+
+    La validación por extensión no alcanza: un archivo puede llamarse .png y
+    contener HTML/JS. Al re-codificar solo se conservan los píxeles.
+    """
+    if not _HAS_PIL:
+        raise ValueError('Validación de imágenes no disponible en el servidor.')
+    file.stream.seek(0)
+    with Image.open(file.stream) as img:
+        img.verify()
+    file.stream.seek(0)
+    with Image.open(file.stream) as img:
+        formato = (img.format or '').upper()
+        if formato not in ('PNG', 'JPEG', 'GIF'):
+            raise ValueError('Formato de imagen no permitido.')
+        if max(img.size) > max_px:
+            raise ValueError('La imagen supera el tamaño máximo permitido.')
+
+        ext = destino.rsplit('.', 1)[-1].lower()
+        if ext in ('jpg', 'jpeg'):
+            img.convert('RGB').save(destino, 'JPEG', quality=88, optimize=True)
+        elif ext == 'gif':
+            img.save(destino, 'GIF')
+        else:
+            img.save(destino, 'PNG', optimize=True)
 
 
 @app.route('/actualizar_foto', methods=['POST'])
@@ -3814,8 +4251,15 @@ def actualizar_foto():
         return redirect(url_for('perfil'))
     file = request.files['foto']
     if file and allowed_file(file.filename):
-        filename = secure_filename(f"user_{session['user_id']}_{file.filename}")
-        file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+        ext = file.filename.rsplit('.', 1)[1].lower()
+        filename = secure_filename(f"user_{session['user_id']}_{datetime.now().strftime('%Y%m%d%H%M%S')}.{ext}")
+        destino = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        try:
+            _guardar_imagen(file, destino)
+        except Exception as e:
+            registrar_error(e, contexto='actualizar_foto: imagen invalida')
+            flash('La imagen no es válida o supera el tamaño permitido.', 'danger')
+            return redirect(url_for('perfil'))
         user = db.session.get(Usuario, session['user_id'])
         user.foto_perfil = filename
         db.session.commit()
@@ -3829,6 +4273,10 @@ def configuracion():
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
 
+    return _render_configuracion()
+
+
+def _render_configuracion(nueva_clave=None):
     user = db.session.get(Usuario, session['user_id'])
     unread_count, unread_notifs = get_unread_notifications(session['user_id'])
     cfg = get_configuracion()
@@ -3837,7 +4285,7 @@ def configuracion():
                            config=cfg,
                            slurm_status=get_slurm_status(),
                            slurm_secret_origen=_get_slurm_secret_origen(),
-                           nueva_clave=session.get('_nueva_clave_hmac'))
+                           nueva_clave=nueva_clave)
 
 
 @app.route('/configuracion/guardar', methods=['POST'])
@@ -3858,8 +4306,14 @@ def guardar_configuracion():
         if file and allowed_file(file.filename):
             ext = file.filename.rsplit('.', 1)[1].lower()
             filename = secure_filename(f"logo_producto_{datetime.now().strftime('%Y%m%d%H%M%S')}.{ext}")
-            file.save(os.path.join(logo_dir, filename))
-            cfg.logo = filename
+            destino = os.path.join(logo_dir, filename)
+            try:
+                _guardar_imagen(file, destino)
+                cfg.logo = filename
+            except Exception as e:
+                registrar_error(e, contexto='guardar_configuracion: logo invalido')
+                flash('El logo no es una imagen válida o supera el tamaño permitido.', 'danger')
+                return redirect(url_for('configuracion'))
 
     db.session.commit()
     flash('Configuración actualizada.', 'success')
@@ -3875,7 +4329,9 @@ def guardar_config_arandu():
     cfg = get_configuracion()
     cfg.arandu_host = request.form.get('arandu_host', '').strip() or '192.168.1.9'
     cfg.arandu_user = request.form.get('arandu_user', '').strip() or 'fnoguera'
-    cfg.arandu_password = request.form.get('arandu_password', '').strip() or '.fnoguera2026.'
+    nuevo_password = request.form.get('arandu_password', '').strip()
+    if nuevo_password:
+        cfg.arandu_password = nuevo_password
     db.session.commit()
 
     flash(f'Configuración de ARANDU actualizada: {cfg.arandu_host}', 'success')
@@ -3893,9 +4349,9 @@ def rotar_clave_slurm():
     cfg.slurm_hmac_secret = nueva
     db.session.commit()
 
-    session['_nueva_clave_hmac'] = nueva
-    flash('Clave HMAC rotada. Copiala AHORA.', 'warning')
-    return redirect(url_for('configuracion'))
+    # La clave se muestra una sola vez en la respuesta; nunca en la cookie.
+    flash('Clave HMAC rotada. Copiala AHORA: no se volverá a mostrar.', 'warning')
+    return _render_configuracion(nueva_clave=nueva)
 
 
 @app.route('/configuracion/descartar-clave-slurm', methods=['POST'])
@@ -3904,8 +4360,7 @@ def descartar_clave_slurm():
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
 
-    session.pop('_nueva_clave_hmac', None)
-    flash('Clave oculta.', 'info')
+    flash('Clave oculta. Guardala antes de salir de esta página.', 'info')
     return redirect(url_for('configuracion'))
 
 
@@ -3939,9 +4394,7 @@ def guardar_clave_hmac_manual():
     cfg.actualizada = datetime.now()
     db.session.commit()
 
-    # Una clave generada con "rotar" ya no es la activa: ocultarla.
-    session.pop('_nueva_clave_hmac', None)
-
+    # La clave se guarda solo en la BD; nunca en la sesión del navegador.
     flash('Clave HMAC actualizada manualmente.', 'success')
     return redirect(url_for('configuracion'))
 
@@ -4012,7 +4465,7 @@ def no_cache(response):
     return response
 
 
-@app.route('/logout')
+@app.route('/logout', methods=['POST'])
 def logout():
     session.clear()
     return redirect(url_for('index'))
@@ -4025,11 +4478,11 @@ ELIMINAR_PRIVADA_TRAS_ENTREGA = True
 
 
 def _ssh_config_arandu():
-    """Devuelve (host, puerto, usuario, password) de configuracion_sistema."""
+    """Devuelve (host, puerto, usuario, password) de la configuración."""
     cfg = get_configuracion()
     host = (cfg.arandu_host if cfg else None) or 'localhost'
-    usuario = (cfg.arandu_user if cfg else None) or 'root'
-    password = (cfg.arandu_password if cfg else None) or 'root'
+    usuario = (cfg.arandu_user if cfg else None) or os.environ.get('ARANDU_USER') or ''
+    password = (cfg.arandu_password if cfg else None) or os.environ.get('ARANDU_PASSWORD') or ''
     try:
         puerto = int(os.environ.get('ARANDU_SSH_PORT', 3022))
     except (TypeError, ValueError):
@@ -4038,17 +4491,14 @@ def _ssh_config_arandu():
 
 
 def _ssh_conectar(host, puerto, usuario, password):
-    """Abre una sesión Paramiko. Reutilizable para varios comandos."""
-    cliente = paramiko.SSHClient()
-    cliente.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    cliente.connect(
-        hostname=host,
-        port=puerto,
-        username=usuario,
-        password=password,
-        timeout=15
-    )
-    return cliente
+    """Abre una sesión Paramiko con verificación de host key."""
+    return _ssh_connect({
+        'host': host,
+        'port': puerto,
+        'username': usuario,
+        'password': password,
+        'key_filename': None,
+    }, timeout=15)
 
 
 def _ssh_ejecutar(cmd, cliente=None, timeout=30):
@@ -4277,24 +4727,14 @@ def generar_llaves_investigador(id_solicitud):
     nombre_investigador = solicitud.nombre_solicitante or solicitud.usuario.nombre_apellido
     usuario_unix = account_de_investigador(nombre_investigador)
 
-    cfg = get_configuracion()
-    arandu_host = cfg.arandu_host or 'localhost'
-    arandu_port = int(os.environ.get('ARANDU_SSH_PORT', 3022))
-    arandu_user = cfg.arandu_user or 'root'
-    arandu_password = cfg.arandu_password or 'root'
+    arandu_host, arandu_port, arandu_user, arandu_password = _ssh_config_arandu()
+    if not arandu_user or not arandu_password:
+        return jsonify({'error': 'ARANDU no está configurado (faltan ARANDU_USER/ARANDU_PASSWORD).'}), 503
 
     print(f"[ARANDU] Generando llaves para {usuario_unix} en {arandu_host}:{arandu_port}...")
 
     try:
-        ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        ssh.connect(
-            hostname=arandu_host,
-            port=arandu_port,
-            username=arandu_user,
-            password=arandu_password,
-            timeout=15
-        )
+        ssh = _ssh_conectar(arandu_host, arandu_port, arandu_user, arandu_password)
 
         comandos = [
             f"id {usuario_unix} 2>/dev/null || useradd -m -s /bin/bash {usuario_unix}",
@@ -4339,7 +4779,7 @@ def generar_llaves_investigador(id_solicitud):
         return jsonify({'error': f'Fallo de autenticación con ARANDU ({arandu_host}:{arandu_port}). Verificá usuario/password.'}), 401
     except Exception as e:
         registrar_error(e, contexto=f'generar_llaves: solicitud {id_solicitud}')
-        return jsonify({'error': f'Error al conectar con ARANDU ({arandu_host}:{arandu_port}): {str(e)}'}), 500
+        return jsonify({'error': 'No se pudo conectar con ARANDU. Revisá la configuración del servidor.'}), 500
 
 
 # ── Terminal WebSocket Handlers ──────────────────────────────────────
@@ -4438,7 +4878,7 @@ def ws_terminal_start(data):
         emit('terminal:started', {'ok': True})
     except Exception as e:
         registrar_error(e, contexto='terminal:start')
-        emit('terminal:output', {'data': f'Error al iniciar terminal: {str(e)}\n'})
+        emit('terminal:output', {'data': 'Error al iniciar la terminal. Revisá la configuración del servidor.\n'})
 
 @socketio.on('terminal:input')
 def ws_terminal_input(data):
@@ -4472,15 +4912,30 @@ def ws_disconnect():
 from werkzeug.exceptions import HTTPException
 
 
+@app.before_request
+def _bloquear_debugger():
+    """El depurador de Werkzeug nunca debe ser accesible por HTTP."""
+    if request.path.startswith('/console'):
+        abort(404)
+
+
 @app.errorhandler(Exception)
 def _manejar_error_global(e):
     if isinstance(e, HTTPException):
         return e
     registro = registrar_error(e, contexto='Peticion HTTP no manejada')
-    ubicacion = f"{registro['archivo']}:{registro['linea']}"
     if request.path.startswith('/api/'):
-        return jsonify({'error': 'Error interno del servidor', 'ubicacion': ubicacion}), 500
-    return render_template('error.html', registro=registro), 500
+        return jsonify({'error': 'Error interno del servidor'}), 500
+    return render_template(
+        'error.html', registro=None, codigo=500,
+        mensaje='Ocurrió un error interno. El equipo técnico fue notificado.'
+    ), 500
+
+
+@app.errorhandler(413)
+def _archivo_demasiado_grande(e):
+    flash('El archivo supera el tamaño máximo permitido (5 MB).', 'danger')
+    return redirect(request.referrer or url_for('index'))
 
 
 @app.errorhandler(404)
@@ -4620,7 +5075,7 @@ def run_migrations():
             ))
             db.session.execute(db.text(
                 "ALTER TABLE configuracion_sistema "
-                "ADD COLUMN IF NOT EXISTS arandu_password VARCHAR(255) DEFAULT '.fnoguera2026.'"
+                "ADD COLUMN IF NOT EXISTS arandu_password VARCHAR(255)"
             ))
 
             db.session.execute(db.text(
@@ -4882,7 +5337,11 @@ def submit_job():
             pass
 
         if result.returncode != 0:
-            return jsonify({'error': f'sbatch falló: {result.stderr.strip()}'}), 500
+            registrar_error(
+                RuntimeError(f'sbatch falló: {result.stderr.strip()[:500]}'),
+                contexto='ejecutar_sbatch: sbatch rechazó el job',
+            )
+            return jsonify({'error': 'Slurm rechazó el job. Revisá la partición, cuenta y QOS.'}), 500
 
         job_id = result.stdout.strip().split(';')[0]
         if not job_id:
@@ -4902,10 +5361,16 @@ def submit_job():
         return jsonify({'error': 'sbatch no encontrado. ¿Slurm instalado?'}), 500
     except Exception as e:
         registrar_error(e, contexto='ejecutar_sbatch: error interno al enviar el job')
-        return jsonify({'error': f'Error interno: {str(e)}'}), 500
+        return jsonify({'error': 'Error interno al enviar el job.'}), 500
 
 
 if __name__ == '__main__':
     host = os.environ.get('HOST', '127.0.0.1')
     port = int(os.environ.get('PORT') or 5000)
-    socketio.run(app, debug=True, host=host, port=port, allow_unsafe_werkzeug=True)
+    if DEBUG:
+        print('[SEGURIDAD] FLASK_DEBUG=1: no usar en producción.', file=sys.stderr)
+        if host not in ('127.0.0.1', 'localhost', '::1'):
+            print('[SEGURIDAD] El depurador está expuesto en la red. Abortando.',
+                  file=sys.stderr)
+            sys.exit(1)
+    socketio.run(app, debug=DEBUG, host=host, port=port, allow_unsafe_werkzeug=True)

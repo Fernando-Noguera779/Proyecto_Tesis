@@ -64,6 +64,7 @@
                 <div class="glass-card">
                     <h5 class="fw-bold mb-4">Información General</h5>
                     <form action="/actualizar_perfil" method="POST">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <div class="row g-4">
                             <div class="col-md-6">
                                 <label for="perfil_nombre" class="form-label fw-bold">Nombre Completo</label>
@@ -116,6 +117,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <form action="/actualizar_foto" method="POST" enctype="multipart/form-data">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                     <div class="modal-body">
                         <div class="mb-3">
                             <label for="foto" class="form-label">Seleccione una imagen (PNG, JPG, GIF)</label>
@@ -141,6 +143,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <form action="/cambiar_password" method="POST">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                     <div class="modal-body">
                         <div class="mb-3">
                             <label for="current_password" class="form-label">Contraseña Actual</label>

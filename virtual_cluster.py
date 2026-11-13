@@ -40,9 +40,46 @@ from datetime import datetime, timedelta
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(BASE_DIR, 'virtual_cluster_state.json')
 
-DB_URI = os.environ.get('NIDTEC_DB_URI',
-                        'postgresql://postgres:123@localhost:5432/CLUSTER_NIDTEC')
-WEB_URL = 'http://127.0.0.1:5000'
+
+def _cargar_env_local():
+    """Carga BASE_DIR/.env (mismas variables que la app)."""
+    ruta = os.path.join(BASE_DIR, '.env')
+    if not os.path.isfile(ruta):
+        return
+    try:
+        with open(ruta, 'r', encoding='utf-8') as fh:
+            for linea in fh:
+                linea = linea.strip()
+                if not linea or linea.startswith('#') or '=' not in linea:
+                    continue
+                clave, valor = linea.split('=', 1)
+                clave = clave.strip()
+                valor = valor.strip().strip('"').strip("'")
+                if clave:
+                    os.environ.setdefault(clave, valor)
+    except OSError:
+        pass
+
+
+_cargar_env_local()
+
+
+def _url_bd():
+    url = os.environ.get('DATABASE_URL')
+    if url:
+        return url
+    from urllib.parse import quote_plus
+    usuario = os.environ.get('DB_USER') or 'postgres'
+    password = os.environ.get('DB_PASSWORD') or ''
+    host = os.environ.get('DB_HOST') or 'localhost'
+    puerto = os.environ.get('DB_PORT') or '5432'
+    nombre = os.environ.get('DB_NAME') or 'CLUSTER_NIDTEC'
+    return (f"postgresql://{usuario}:{quote_plus(password)}"
+            f"@{host}:{puerto}/{nombre}")
+
+
+DB_URI = os.environ.get('NIDTEC_DB_URI') or _url_bd()
+WEB_URL = os.environ.get('WEB_URL') or 'http://127.0.0.1:5000'
 
 # (nombre, cpus, mem_gb, gpu)  —— inventario del clúster virtual
 NODES = [

@@ -53,6 +53,7 @@
         {% endwith %}
 
         <form action="/login" method="POST">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
             <div class="mb-4">
                 <label class="form-label fw-bold">Correo Electrónico</label>
                 <input type="email" name="correo" class="form-control form-control-premium"

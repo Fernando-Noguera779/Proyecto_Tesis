@@ -113,6 +113,13 @@ if not hasattr(RequestContext, '_session_setter'):
 app = Flask(__name__)
 
 
+_PLACEHOLDERS_SECRET = {
+    'generar-con-python-secrets-token-hex-32',
+    'cambiar-esta-clave',
+    'changeme',
+}
+
+
 def _obtener_secret_key():
     """SECRET_KEY desde el entorno; si falta, se genera una y se persiste.
 
@@ -120,6 +127,10 @@ def _obtener_secret_key():
     tokens de recuperación de contraseña (ver auditoría C1).
     """
     clave = (os.environ.get('SECRET_KEY') or '').strip()
+    if clave.lower() in _PLACEHOLDERS_SECRET:
+        print('[SEGURIDAD] SECRET_KEY de ejemplo detectada; se genera una real.',
+              file=sys.stderr)
+        clave = ''
     if len(clave) >= 32:
         return clave
     if clave:
@@ -861,6 +872,29 @@ def _preparar_csrf():
     _csrf_token()
 
 
+def _recuperar_csrf():
+    """Devuelve al usuario a un formulario válido en vez de un 400 sin salida.
+
+    Ocurre cuando la página quedó vieja (p. ej. abierta antes de reiniciar el
+    servidor) o la sesión expiró. No se ejecuta ninguna acción: solo se vuelve
+    a mostrar el formulario con un token nuevo.
+    """
+    from urllib.parse import urlparse
+
+    flash('La página estaba desactualizada o tu sesión expiró. '
+          'Volvé a intentarlo.', 'warning')
+    referente = request.referrer
+    if referente:
+        destino = urlparse(referente)
+        if (destino.scheme in ('http', 'https')
+                and destino.netloc == request.host
+                and destino.path != request.path):
+            return redirect(referente), 303
+    if session.get('user_id'):
+        return redirect(url_for('dashboard')), 303
+    return redirect(url_for('login')), 303
+
+
 @app.before_request
 def _validar_csrf():
     """Protege todos los POST/PUT/PATCH/DELETE con token por sesión."""
@@ -879,13 +913,10 @@ def _validar_csrf():
     )
     esperado = session.get('_csrf_token') or ''
     if not esperado or not enviado or not hmac.compare_digest(str(enviado), str(esperado)):
-        if request.path.startswith('/api/') or request.is_json:
+        acepta_html = 'text/html' in (request.headers.get('Accept') or '')
+        if request.path.startswith('/api/') or request.is_json or not acepta_html:
             return jsonify({'error': 'CSRF token inválido o ausente'}), 400
-        return render_template(
-            'error.html', registro=None, codigo=400,
-            mensaje='Solicitud rechazada por seguridad (token CSRF inválido). '
-                    'Recargá la página e intentá nuevamente.'
-        ), 400
+        return _recuperar_csrf()
 
 
 @app.after_request
@@ -899,6 +930,9 @@ def _cabeceras_seguridad(response):
         )
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    # Evita reutilizar formularios viejos con tokens CSRF ya caducados.
+    if response.mimetype == 'text/html':
+        response.headers['Cache-Control'] = 'no-store'
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
     response.headers.setdefault(
         'Permissions-Policy', 'geolocation=(), microphone=(), camera=()'
@@ -5212,6 +5246,11 @@ def run_migrations():
         except Exception as e:
             registrar_error(e, contexto='run_migrations: crear o actualizar tablas')
             db.session.rollback()
+            if app.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql'):
+                print('[BD] ERROR: no se pudo conectar o migrar PostgreSQL.',
+                      file=sys.stderr)
+                print('[BD] Revisá DB_PASSWORD, DB_HOST, DB_PORT y DB_NAME en el '
+                      '.env del servidor y reiniciá el servicio.', file=sys.stderr)
 
 
 run_migrations()

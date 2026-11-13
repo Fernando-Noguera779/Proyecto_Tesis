@@ -41,6 +41,8 @@
 | A8 | Cabeceras de seguridad ausentes | CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`; cookies `HttpOnly`/`SameSite` (y `Secure` con HTTPS) |
 | A9 | CORS de Socket.IO abierto (`*`) | Mismo origen por defecto; configurable con `SOCKETIO_ALLOWED_ORIGINS` |
 | A10 | Ruta `/solicitudes/borrar-todas` inexistente (404) | Implementada, solo admin y por POST con CSRF |
+| A11 | Un formulario viejo (pestaña abierta antes de reiniciar) dejaba un 400 de CSRF sin salida | Los navegadores vuelven al formulario con un aviso y un token nuevo (303); las páginas HTML se sirven con `Cache-Control: no-store` |
+| C6 | La `SECRET_KEY` de ejemplo de `.env.example` pasaba la validación de longitud | Se rechazan los valores de ejemplo y se genera/persiste una clave real |
 
 ### Credenciales a rotar (urgente)
 
@@ -63,6 +65,29 @@ correspondientes y actualizar `.env`:
 - **Windows (desarrollo / clúster virtual)**: puede usar SQLite de respaldo si
   no hay PostgreSQL; `SSH_STRICT_HOST_KEY=0` solo para el contenedor local sin
   `known_hosts`.
+
+#### Puesta en marcha en Linux (kepri)
+
+```bash
+cd ~/cluster-nidtec
+cp .env.example .env
+nano .env                      # completar DB_PASSWORD, SMTP_*, SSH_*, SECRET_KEY
+chmod 600 .env
+./venv/bin/python scripts/verificar_entorno.py
+sudo systemctl restart cluster-nidtec.service
+journalctl -u cluster-nidtec -n 40 --no-pager
+```
+
+El arranque debe mostrar `[BD] Base de datos en uso: localhost:5432/CLUSTER_NIDTEC`
+sin el bloque `[BD] ERROR: no se pudo conectar o migrar PostgreSQL`. Si aparece,
+la contraseña de PostgreSQL del `.env` no es correcta o el servicio no está activo.
+
+Para generar la clave:
+
+```bash
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+
 
 ### Verificación
 

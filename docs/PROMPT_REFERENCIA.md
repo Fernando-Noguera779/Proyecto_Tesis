@@ -13,10 +13,12 @@ de stack, entorno o estado de las herramientas.
   **kepri** (Ubuntu), arrancado con `systemd` (`cluster-nidtec.service`).
 - Flujo: editar en Windows → push → (en kepri) pull → `systemctl restart` →
   verificar.
-- En sesiones sin acceso a kepri: **no hay SSH**, **no hay PostgreSQL local**,
-  **no hay systemd**. Herramientas locales: `bandit`, `pip-audit`,
-  `grep`/`Select-String`, `python -m py_compile`, `pytest` si aplica,
-  `flask run` solo si no requiere BD.
+- En sesiones sin acceso a kepri: **no hay SSH**, **no hay systemd**. **SÍ hay
+  PostgreSQL 17 local** (servicio `postgresql-x64-17`, base `CLUSTER_NIDTEC`),
+  así que se puede probar BD real en Windows con psycopg2. Herramientas
+  locales: `bandit`, `pip-audit`, `grep`/`Select-String`,
+  `python -m py_compile`, `pytest` si aplica, `flask run` solo si no
+  requiere BD.
 - **Distingue siempre** en las respuestas:
     - (a) pasos para Windows ejecutables ya;
     - (b) pasos "pendiente en kepri" (pull, pip install, daemon-reload/restart,
@@ -25,7 +27,8 @@ de stack, entorno o estado de las herramientas.
 ## STACK (resumen)
 
 - Flask 3.x / Python 3.10, SQLAlchemy + psycopg2, PostgreSQL `CLUSTER_NIDTEC`
-  en `localhost:5432` (solo en kepri).
+  en `localhost:5432` (kepri; en Windows hay PostgreSQL 17 local con la misma
+  base, servicio `postgresql-x64-17`).
 - `app.py` ~5400 líneas, templates Jinja2, service systemd
   `cluster-nidtec.service` con drop-in de hardening
   (`systemd-analyze security` = 2.7 OK).
@@ -62,8 +65,10 @@ de stack, entorno o estado de las herramientas.
 8. **Dependencias**: si se añaden, actualizar `requirements.txt`, indicar
    `apt install` en Linux y equivalente en Windows, recordar re-ejecutar
    `pip-audit`.
-9. **BD tocada sin Postgres en Windows**: probar con mock / SQLite en memoria
-   / revisión estática y anotar `SELECT 1` y queries a verificar en kepri.
+9. **BD tocada en Windows**: probar contra el PostgreSQL 17 local
+   (`postgresql-x64-17`, base `CLUSTER_NIDTEC`) con `SELECT 1` real. Solo usar
+   mock / SQLite en memoria / revisión estática si el PostgreSQL local no está
+   disponible, y en ese caso anotar las queries a verificar en kepri.
 10. **No pedir** `.env`, `.secret_key` ni contraseñas al usuario.
 
 ## FORMATO DE RESPUESTA
@@ -107,7 +112,7 @@ dato, asumir la opción de menor riesgo, declararlo y seguir.
 Pegar al inicio de cada sesión de OpenCode (sustituyendo `<TAREA>`):
 
 ```
-Contexto: Flask/Python3.10 en Windows (sin SSH a kepri, sin Postgres local). Repo Git compartido con kepri. Distingue SIEMPRE "Windows ahora" vs "pendiente en kepri".
+Contexto: Flask/Python3.10 en Windows (sin SSH a kepri, con PostgreSQL 17 local: `CLUSTER_NIDTEC`). Repo Git compartido con kepri. Distingue SIEMPRE "Windows ahora" vs "pendiente en kepri".
 
 Reglas duras:
 - No secretos en código. os.getenv(). Si falta var en kepri, da `read -s VAR`.
@@ -118,7 +123,7 @@ Reglas duras:
 - Migraciones: idempotentes en run_migrations() de app.py.
 - Escritura nueva en disco/red/caps → avisar y anotar "revisar drop-in en kepri".
 - Deps nuevas: actualizar requirements.txt, indicar apt en Linux + equivalente Windows, recordar pip-audit.
-- BD tocada sin Postgres en Windows: probar con mock/SQLite/revisión estática y anotar SELECT 1 para kepri.
+- BD tocada en Windows: probar contra el PostgreSQL 17 local (`CLUSTER_NIDTEC`) con `SELECT 1` real; solo mock/SQLite si no está disponible, y anotar lo pendiente para kepri.
 - No pidas .env ni .secret_key ni contraseñas.
 
 Formato de salida (obligatorio, sin preguntas previas):

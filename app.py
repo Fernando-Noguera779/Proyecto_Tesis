@@ -288,11 +288,60 @@ SSH_PORT = int(os.environ.get('SSH_PORT') or 3022)
 SSH_USER = (os.environ.get('SSH_USER') or '').strip()
 SSH_PASSWORD = os.environ.get('SSH_PASSWORD') or ''
 SSH_KEY_PATH = os.environ.get('SSH_KEY_PATH') or ''
-SSH_KNOWN_HOSTS = os.environ.get('SSH_KNOWN_HOSTS') or os.path.join(
-    os.path.expanduser('~'), '.ssh', 'known_hosts'
+SSH_KNOWN_HOSTS = os.path.expanduser(
+    os.environ.get('SSH_KNOWN_HOSTS') or os.path.join('~', '.ssh', 'known_hosts')
 )
+# Compatibilidad: la verificación de host key ya no es opcional. El valor de
+# SSH_STRICT_HOST_KEY se conserva para no romper .env existentes, pero =0 se
+# ignora (B507): una host key desconocida siempre aborta la conexión.
 SSH_STRICT_HOST_KEY = (os.environ.get('SSH_STRICT_HOST_KEY', '1').strip() == '1')
+if not SSH_STRICT_HOST_KEY:
+    print(
+        '[SEGURIDAD] SSH_STRICT_HOST_KEY=0 ignorado: se exige host key conocida '
+        '(RejectPolicy). Agregue el host a SSH_KNOWN_HOSTS/known_hosts.',
+        file=sys.stderr,
+    )
 SSH_TIMEOUT = int(os.environ.get('SSH_TIMEOUT') or 10)
+
+
+def _cargar_known_hosts(cliente):
+    """Carga las host keys conocidas; nunca registra hosts nuevos.
+
+    Se respeta la precedencia original: si ``SSH_KNOWN_HOSTS`` existe, es la
+    fuente autoritativa; si no, se usan las host keys del sistema. Los errores
+    se informan en stderr en lugar de silenciarse. Si no queda ninguna host key
+    cargada, RejectPolicy abortará la conexión con un error explícito
+    ("Server ... not found in known_hosts").
+    """
+    cargado = False
+    if SSH_KNOWN_HOSTS and os.path.isfile(SSH_KNOWN_HOSTS):
+        try:
+            cliente.load_host_keys(SSH_KNOWN_HOSTS)
+            cargado = True
+        except Exception as exc:  # archivo corrupto/ilegible: no tumbar la conexión
+            print(
+                f'[SSH] No se pudo leer SSH_KNOWN_HOSTS ({SSH_KNOWN_HOSTS}): {exc}',
+                file=sys.stderr,
+            )
+    elif SSH_KNOWN_HOSTS:
+        print(
+            f'[SSH] SSH_KNOWN_HOSTS no existe: {SSH_KNOWN_HOSTS}',
+            file=sys.stderr,
+        )
+    if not cargado:
+        try:
+            cliente.load_system_host_keys()
+        except Exception as exc:  # no tumbar la conexión si falla la carga
+            print(
+                f'[SSH] No se pudieron cargar las host keys del sistema: {exc}',
+                file=sys.stderr,
+            )
+    if not cliente.get_host_keys():
+        print(
+            '[SSH] Sin host keys cargadas; las conexiones fallarán hasta '
+            'registrar el host en known_hosts (ssh-keyscan).',
+            file=sys.stderr,
+        )
 
 
 def get_user_ssh_config(user_email=None):
@@ -313,19 +362,12 @@ def get_user_ssh_config(user_email=None):
 
 
 def _ssh_connect(config, timeout=None):
-    """Abre una conexión SSH con verificación de host key configurable."""
+    """Abre una conexión SSH exigiendo que la host key sea conocida."""
     cliente = paramiko.SSHClient()
-    try:
-        if SSH_KNOWN_HOSTS and os.path.isfile(SSH_KNOWN_HOSTS):
-            cliente.load_host_keys(SSH_KNOWN_HOSTS)
-        else:
-            cliente.load_system_host_keys()
-    except Exception:
-        pass
-    if SSH_STRICT_HOST_KEY:
-        cliente.set_missing_host_key_policy(paramiko.RejectPolicy())
-    else:
-        cliente.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    _cargar_known_hosts(cliente)
+    # B507: RejectPolicy siempre. AutoAddPolicy aceptaba cualquier host key
+    # en la primera conexión y habilitaba un ataque man-in-the-middle.
+    cliente.set_missing_host_key_policy(paramiko.RejectPolicy())
     kwargs = {
         'hostname': config['host'],
         'port': int(config.get('port') or 22),

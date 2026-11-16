@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-import random
 from flask import Flask, render_template, request, redirect, url_for, flash, session, make_response, jsonify, abort
 import paramiko
 import re
@@ -176,6 +175,8 @@ SESSION_USER_MIN = 40
 WARNING_SECONDS = 60
 PASSWORD_MIN_LEN = int(os.environ.get('PASSWORD_MIN_LEN') or 10)
 DEBUG = (os.environ.get('FLASK_DEBUG', '0').strip() == '1')
+# Versión de la aplicación, expuesta por GET /health (sin datos sensibles).
+APP_VERSION = (os.environ.get('APP_VERSION') or '1.0.0').strip()
 
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -861,7 +862,8 @@ def inject_sidebar_context():
 @app.before_request
 def verificar_sesion_expirada():
     rutas_excluidas = ('login', 'index', 'registro', 'recuperar_password', 'reset_password',
-                       'extender_sesion', 'tiempo_sesion', 'static', 'api_slurm_push')
+                       'extender_sesion', 'tiempo_sesion', 'static', 'api_slurm_push',
+                       'health')
 
     if 'user_id' in session and request.endpoint not in rutas_excluidas:
         expira = session.get('session_expires_at')
@@ -909,7 +911,8 @@ def inject_csrf():
 
 @app.before_request
 def _preparar_csrf():
-    if request.endpoint == 'static' or request.path.startswith('/static/'):
+    # /health no necesita token ni cookie de sesión (monitorización).
+    if request.endpoint in ('static', 'health') or request.path.startswith('/static/'):
         return
     _csrf_token()
 
@@ -1006,8 +1009,9 @@ CAPTCHA_TTL = int(os.environ.get('CAPTCHA_TTL') or 600)
 
 
 def _nueva_captcha():
-    num1 = random.randint(1, 9)
-    num2 = random.randint(1, 9)
+    # secrets.randbelow(9) devuelve 0-8; +1 mantiene el rango 1-9 inclusivo.
+    num1 = secrets.randbelow(9) + 1
+    num2 = secrets.randbelow(9) + 1
     nonce = secrets.token_urlsafe(18)
     ahora = time.time()
     with _captcha_lock:
@@ -3735,9 +3739,9 @@ def recursos():
     if ssh_config:
         try:
             ssh = _ssh_connect(ssh_config, timeout=10)
-            stdin, stdout, stderr = ssh.exec_command("top -bn1 | grep 'Cpu(s)' | awk '{print $2}'", timeout=10)
+            stdin, stdout, stderr = ssh.exec_command("top -bn1 | grep 'Cpu(s)' | awk '{print $2}'", timeout=10)  # nosec B601 # comando fijo, sin entrada de usuario
             cpu_live = float(stdout.read().decode().strip() or 0)
-            stdin, stdout, stderr = ssh.exec_command("nproc", timeout=10)
+            stdin, stdout, stderr = ssh.exec_command("nproc", timeout=10)  # nosec B601 # comando fijo, sin entrada de usuario
             total_cpu = int(stdout.read().decode().strip() or total_cpu)
             ssh.close()
             if cpu_live > 0:
@@ -4599,6 +4603,22 @@ def _ssh_ejecutar(cmd, cliente=None, timeout=30):
             cliente.close()
 
 
+_USUARIO_UNIX_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
+
+
+def _validar_usuario_unix(nombre):
+    """Valida un nombre de usuario Unix antes de interpolarlo en un comando.
+
+    Acepta solo minúsculas, dígitos, guion y guion bajo (1-32 caracteres).
+    Es idempotente y no depende de Flask para poder testearse con pytest.
+    """
+    if not isinstance(nombre, str) or not _USUARIO_UNIX_RE.fullmatch(nombre):
+        raise ValueError(
+            'usuario_unix inválido: solo se permiten [a-z0-9_-], 1-32 caracteres'
+        )
+    return nombre
+
+
 @app.route('/admin/regenerar-llaves/<int:id_solicitud>', methods=['POST'])
 def regenerar_llaves_investigador(id_solicitud):
     """Regenera el par SSH del investigador conservando un backup del .ssh previo.
@@ -4803,6 +4823,16 @@ def generar_llaves_investigador(id_solicitud):
     nombre_investigador = solicitud.nombre_solicitante or solicitud.usuario.nombre_apellido
     usuario_unix = account_de_investigador(nombre_investigador)
 
+    # Validar antes de cualquier efecto (incluida la conexión SSH).
+    try:
+        _validar_usuario_unix(usuario_unix)
+    except ValueError as e:
+        registrar_error(
+            e,
+            contexto=f'generar_llaves: usuario_unix inválido (solicitud {id_solicitud})'
+        )
+        return jsonify({'error': 'Nombre de usuario Unix inválido para generar llaves.'}), 400
+
     arandu_host, arandu_port, arandu_user, arandu_password = _ssh_config_arandu()
     if not arandu_user or not arandu_password:
         return jsonify({'error': 'ARANDU no está configurado (faltan ARANDU_USER/ARANDU_PASSWORD).'}), 503
@@ -4812,6 +4842,9 @@ def generar_llaves_investigador(id_solicitud):
     try:
         ssh = _ssh_conectar(arandu_host, arandu_port, arandu_user, arandu_password)
 
+        # Revalidación defensiva (idempotente) antes de cada construcción de
+        # comando: usuario_unix nunca se interpola sin pasar por el validador.
+        _validar_usuario_unix(usuario_unix)
         comandos = [
             f"id {usuario_unix} 2>/dev/null || useradd -m -s /bin/bash {usuario_unix}",
             f"mkdir -p /home/{usuario_unix}/.ssh",
@@ -4819,22 +4852,27 @@ def generar_llaves_investigador(id_solicitud):
             f"chmod 700 /home/{usuario_unix}/.ssh",
         ]
         for cmd in comandos:
-            stdin, stdout, stderr = ssh.exec_command(cmd)
+            stdin, stdout, stderr = ssh.exec_command(cmd)  # nosec B601 # comando fijo; usuario_unix validado
             stdout.channel.recv_exit_status()
 
+        _validar_usuario_unix(usuario_unix)
         cmd_keygen = f"su - {usuario_unix} -c \"ssh-keygen -t rsa -b 4096 -f /home/{usuario_unix}/.ssh/id_rsa -N '' -q\""
-        stdin, stdout, stderr = ssh.exec_command(cmd_keygen)
+        stdin, stdout, stderr = ssh.exec_command(cmd_keygen)  # nosec B601 # usuario_unix validado
         error_keygen = stderr.read().decode()
         if "already exists" not in error_keygen and error_keygen.strip():
             raise Exception(f"Error al generar llaves: {error_keygen}")
 
-        ssh.exec_command(
+        _validar_usuario_unix(usuario_unix)
+        ssh.exec_command(  # nosec B601 # usuario_unix validado
             f"sh -c 'cat /home/{usuario_unix}/.ssh/id_rsa.pub >> /home/{usuario_unix}/.ssh/authorized_keys'"
         )
-        ssh.exec_command(f"chown -R {usuario_unix}:{usuario_unix} /home/{usuario_unix}/.ssh")
-        ssh.exec_command(f"chmod 600 /home/{usuario_unix}/.ssh/authorized_keys")
+        _validar_usuario_unix(usuario_unix)
+        ssh.exec_command(f"chown -R {usuario_unix}:{usuario_unix} /home/{usuario_unix}/.ssh")  # nosec B601 # usuario_unix validado
+        _validar_usuario_unix(usuario_unix)
+        ssh.exec_command(f"chmod 600 /home/{usuario_unix}/.ssh/authorized_keys")  # nosec B601 # usuario_unix validado
 
-        stdin, stdout, stderr = ssh.exec_command(f"cat /home/{usuario_unix}/.ssh/id_rsa")
+        _validar_usuario_unix(usuario_unix)
+        stdin, stdout, stderr = ssh.exec_command(f"cat /home/{usuario_unix}/.ssh/id_rsa")  # nosec B601 # usuario_unix validado
         llave_privada = stdout.read().decode()
         ssh.close()
 
@@ -5296,6 +5334,28 @@ def run_migrations():
 
 
 run_migrations()
+
+
+# ── Healthcheck ───────────────────────────────────────────────────────
+# GET sin autenticación ni CSRF: solo lectura, sin datos sensibles.
+# 200 si la BD responde a SELECT 1; 503 si la consulta falla.
+@app.route('/health')
+def health():
+    try:
+        with db.engine.connect() as conexion:
+            conexion.execute(db.text('SELECT 1'))
+        return jsonify({
+            'status': 'ok',
+            'db': 'ok',
+            'version': APP_VERSION,
+        }), 200
+    except Exception as e:
+        app.logger.warning('health: SELECT 1 falló: %s', type(e).__name__)
+        return jsonify({
+            'status': 'degraded',
+            'db': 'error',
+            'version': APP_VERSION,
+        }), 503
 
 
 @app.route('/admin/open-code')

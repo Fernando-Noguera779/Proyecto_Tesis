@@ -891,7 +891,7 @@ def get_session_timeout_minutes(is_admin):
 # ═══════════════════════════════════════════════════════════════════════
 
 _CSRF_SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS', 'TRACE'}
-_CSRF_EXEMPT_ENDPOINTS = {'api_slurm_push', 'static'}
+_CSRF_EXEMPT_ENDPOINTS = {'api_slurm_push', 'static', 'terminal_exec'}  # terminal_exec valida CSRF explícitamente en el handler
 _CSRF_FIELD = '_csrf_token'
 _CSRF_HEADER = 'X-CSRF-Token'
 
@@ -4234,8 +4234,26 @@ def get_unread_notifications(user_id):
     return count, notifs
 
 
+# Allowlist opcional para /terminal/exec. None/vacío = compatibilidad (sin restricción
+# adicional por comando). Recomendado en producción: lista coma-separada de binarios
+# permitidos, ej. "ls,cat,pwd,whoami,squeue". La blacklist sigue activa como defensa adicional.
+TERMINAL_ALLOWLIST = [c.strip() for c in (os.environ.get('TERMINAL_ALLOWLIST') or '').split(',') if c.strip()] or None
+
+
 @app.route('/terminal/exec', methods=['POST'])
 def terminal_exec():
+    # Capa 1 (CSRF): reusa _CSRF_FIELD/_CSRF_HEADER y token de sesión (ruta exenta del before_request).
+    _csrf_enviado = (
+        request.form.get(_CSRF_FIELD)
+        or request.headers.get(_CSRF_HEADER)
+        or request.headers.get('X-CSRFToken')
+        or (request.get_json(silent=True) or {}).get(_CSRF_FIELD)
+        or ''
+    )
+    _csrf_esperado = session.get('_csrf_token') or ''
+    if not _csrf_esperado or not _csrf_enviado or not hmac.compare_digest(str(_csrf_enviado), str(_csrf_esperado)):
+        return jsonify({'error': 'CSRF token invalido'}), 403
+
     if 'user_id' not in session:
         return jsonify({'error': 'No autorizado'}), 401
 
@@ -4273,6 +4291,15 @@ def terminal_exec():
     )
     if any(re.search(patron, normalizado) for patron in patrones_bloqueados):
         return jsonify({'output': 'Comando bloqueado por seguridad\n'})
+
+    # Capa 2 (allowlist opcional): si está configurada, solo se permite el primer token listado.
+    if TERMINAL_ALLOWLIST is not None:
+        primer_token = command.strip().split()[0] if command.strip().split() else ''
+        if primer_token not in TERMINAL_ALLOWLIST:
+            return jsonify({'error': 'comando no permitido', 'allowlist': TERMINAL_ALLOWLIST}), 403
+
+    # Capa 3 (auditoría): prefijo y longitud, sin registrar el comando completo.
+    app.logger.info('terminal_exec: user_id=%s cmd_len=%s cmd_prefix=%s', user.id_usuario, len(command), command[:50])
 
     try:
         ssh = _ssh_connect(ssh_config, timeout=10)
@@ -4593,7 +4620,7 @@ def _ssh_ejecutar(cmd, cliente=None, timeout=30):
         host, puerto, usuario, password = _ssh_config_arandu()
         cliente = _ssh_conectar(host, puerto, usuario, password)
     try:
-        _stdin, stdout, stderr = cliente.exec_command(cmd, timeout=timeout)
+        _stdin, stdout, stderr = cliente.exec_command(cmd, timeout=timeout)  # nosec B601 # helper generico; callers validan usuario_unix (re.fullmatch L4666) y construyen comandos con datos acotados; revisar callers de _slurm_comando_remoto si se anaden nuevos
         codigo = stdout.channel.recv_exit_status()
         salida = stdout.read().decode('utf-8', errors='replace')
         error = stderr.read().decode('utf-8', errors='replace')
@@ -4980,7 +5007,7 @@ def ws_terminal_start(data):
             )
             os.execve('/usr/bin/sudo',
                       ['sudo', docker_bin, 'exec', '-it', 'slurmctld', 'bash'],
-                      os.environ)
+                      os.environ)  # nosec B606 # docker_bin de allowlist de rutas del sistema; argv fijo; ejecucion en hijo post-fork; WS solo admin
 
         os.close(sfd)
         with _active_terminals_lock:

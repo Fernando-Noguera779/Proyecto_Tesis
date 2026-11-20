@@ -839,7 +839,6 @@ def get_configuracion():
     return cfg
 
 @app.context_processor
-@app.context_processor
 def inject_configuracion():
     try:
         cfg = get_configuracion()

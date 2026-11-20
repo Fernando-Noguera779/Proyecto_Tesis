@@ -111,6 +111,13 @@ if not hasattr(RequestContext, '_session_setter'):
 
 app = Flask(__name__)
 
+import logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+app.logger.setLevel(logging.INFO)
+
 
 _PLACEHOLDERS_SECRET = {
     'generar-con-python-secrets-token-hex-32',
@@ -4382,14 +4389,20 @@ def terminal_exec():
         r'\bhistory\s+-c\b',
         r'\bkill(all)?\s+-9\s+1\b',
         r'\bsudo\b',
+        # NUEVO: metacaracteres de shell
+        r'[;&|`$<>(){}]',
+        r'\n',
+        r'\\',
     )
     if any(re.search(patron, normalizado) for patron in patrones_bloqueados):
+        app.logger.warning("terminal_exec_blocked: user_id=%s motivo=patron_bloqueado cmd_prefix=%s", user.id_usuario, command[:50])
         return jsonify({'output': 'Comando bloqueado por seguridad\n'})
 
     # Capa 2 (allowlist opcional): si está configurada, solo se permite el primer token listado.
     if TERMINAL_ALLOWLIST is not None:
         primer_token = command.strip().split()[0] if command.strip().split() else ''
         if primer_token not in TERMINAL_ALLOWLIST:
+            app.logger.warning("terminal_exec_blocked: user_id=%s motivo=no_en_allowlist cmd_prefix=%s", user.id_usuario, command[:50])
             return jsonify({'error': 'comando no permitido', 'allowlist': TERMINAL_ALLOWLIST}), 403
 
     # Capa 3 (auditoría): prefijo y longitud, sin registrar el comando completo.

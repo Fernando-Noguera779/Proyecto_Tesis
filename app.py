@@ -839,13 +839,27 @@ def get_configuracion():
     return cfg
 
 @app.context_processor
+@app.context_processor
 def inject_configuracion():
     try:
         cfg = get_configuracion()
-        return {'config': cfg}
+        # Verificamos si el logo existe en uploads o en img
+        ruta_upload = os.path.join(app.config['UPLOAD_FOLDER'], cfg.logo)
+        ruta_img = os.path.join(app.root_path, 'static', 'img', cfg.logo)
+        
+        # Si el archivo está en uploads, usamos esa ruta, si no, asumimos img
+        if os.path.exists(ruta_upload):
+            logo_url = url_for('static', filename='uploads/' + cfg.logo)
+        else:
+            logo_url = url_for('static', filename='img/' + cfg.logo)
+            
+        return {'config': cfg, 'logo_url': logo_url}
     except Exception as e:
         registrar_error(e, contexto='inject_configuracion: cargar configuracion del sistema')
-        return {'config': {'nombre_producto': 'FNClust System', 'logo': 'logo-FNC.png'}}
+        return {
+            'config': {'nombre_producto': 'FNClust System', 'logo': 'logo-FNC.png'},
+            'logo_url': '/static/img/logo-FNC.png'
+        }
 
 @app.context_processor
 def inject_sidebar_context():
@@ -4509,7 +4523,8 @@ def guardar_configuracion():
         return redirect(url_for('index'))
 
     cfg = get_configuracion()
-    logo_dir = os.path.join(app.root_path, 'static', 'img')
+    # Usamos UPLOAD_FOLDER (static/uploads) porque tiene permisos de escritura
+    logo_dir = app.config['UPLOAD_FOLDER']
     os.makedirs(logo_dir, exist_ok=True) 
 
     nombre = request.form.get('nombre_producto', '').strip()
@@ -4528,10 +4543,9 @@ def guardar_configuracion():
         destino = os.path.join(logo_dir, filename)
         
         try:
-            # Guardado directo con Flask (sin usar Pillow, para evitar errores)
+            # Guardado directo (ya probamos que no hay problemas con el archivo)
             file.save(destino)
             
-            # Verificamos que el archivo se haya guardado y no esté vacío
             if os.path.getsize(destino) > 0:
                 cfg.logo = filename
             else:
@@ -4546,6 +4560,7 @@ def guardar_configuracion():
     db.session.commit()
     flash('Configuración actualizada correctamente.', 'success')
     return redirect(url_for('configuracion'))
+    
 @app.route('/configuracion/guardar-arandu', methods=['POST'])
 def guardar_config_arandu():
     if 'user_id' not in session or not session.get('is_admin'):

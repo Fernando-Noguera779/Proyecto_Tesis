@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from flask import Flask, render_template, request, redirect, url_for, flash, session, make_response, jsonify, abort
+from flask import Flask, render_template, request, redirect, url_for, flash, session, make_response, jsonify, abort, send_from_directory
 import paramiko
 import re
 import io
@@ -189,6 +189,22 @@ UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+
+# Los logos del producto se guardan FUERA del árbol de la aplicación: en el
+# servidor de producción el directorio de la app está montado en solo lectura.
+# /tmp es escribible por el usuario del servicio (fnoguera), se limpia al
+# reiniciar la máquina y no expone archivos subidos como si fueran estáticos.
+# FNCLUST_LOGO_FOLDER permite cambiar la ubicación sin tocar el código.
+LOGO_FOLDER = os.environ.get('FNCLUST_LOGO_FOLDER') or (
+    os.path.join(tempfile.gettempdir(), 'fnclust_logos') if IS_WINDOWS
+    else '/tmp/fnclust_logos'
+)
+app.config['LOGO_FOLDER'] = LOGO_FOLDER
+try:
+    os.makedirs(LOGO_FOLDER, exist_ok=True)
+except OSError as e:
+    # No impedir el arranque: el error se reportará al intentar subir un logo.
+    print(f'[LOGO] No se pudo crear {LOGO_FOLDER}: {e}', file=sys.stderr)
 
 # Configuración de base de datos
 # Prioridad:
@@ -842,16 +858,15 @@ def get_configuracion():
 def inject_configuracion():
     try:
         cfg = get_configuracion()
-        # Verificamos si el logo existe en uploads o en img
-        ruta_upload = os.path.join(app.config['UPLOAD_FOLDER'], cfg.logo)
-        ruta_img = os.path.join(app.root_path, 'static', 'img', cfg.logo)
-        
-        # Si el archivo está en uploads, usamos esa ruta, si no, asumimos img
-        if os.path.exists(ruta_upload):
-            logo_url = url_for('static', filename='uploads/' + cfg.logo)
+        logo = secure_filename(cfg.logo or 'logo-FNC.png') or 'logo-FNC.png'
+
+        # Los logos subidos viven en /tmp y se sirven por la ruta logo_custom.
+        # Si el archivo no está ahí, es el logo por defecto (static/img).
+        if os.path.isfile(os.path.join(app.config['LOGO_FOLDER'], logo)):
+            logo_url = url_for('logo_custom', filename=logo)
         else:
-            logo_url = url_for('static', filename='img/' + cfg.logo)
-            
+            logo_url = url_for('static', filename='img/' + logo)
+
         return {'config': cfg, 'logo_url': logo_url}
     except Exception as e:
         registrar_error(e, contexto='inject_configuracion: cargar configuracion del sistema')
@@ -859,6 +874,12 @@ def inject_configuracion():
             'config': {'nombre_producto': 'FNClust System', 'logo': 'logo-FNC.png'},
             'logo_url': '/static/img/logo-FNC.png'
         }
+
+
+@app.route('/logo_custom/<path:filename>')
+def logo_custom(filename):
+    """Sirve los logos subidos desde la carpeta temporal escribible."""
+    return send_from_directory(app.config['LOGO_FOLDER'], filename)
 
 @app.context_processor
 def inject_sidebar_context():
@@ -882,8 +903,8 @@ def inject_sidebar_context():
 @app.before_request
 def verificar_sesion_expirada():
     rutas_excluidas = ('login', 'index', 'registro', 'recuperar_password', 'reset_password',
-                       'extender_sesion', 'tiempo_sesion', 'static', 'api_slurm_push',
-                       'health')
+                       'extender_sesion', 'tiempo_sesion', 'static', 'logo_custom',
+                       'api_slurm_push', 'health')
 
     if 'user_id' in session and request.endpoint not in rutas_excluidas:
         expira = session.get('session_expires_at')
@@ -932,7 +953,7 @@ def inject_csrf():
 @app.before_request
 def _preparar_csrf():
     # /health no necesita token ni cookie de sesión (monitorización).
-    if request.endpoint in ('static', 'health') or request.path.startswith('/static/'):
+    if request.endpoint in ('static', 'logo_custom', 'health') or request.path.startswith('/static/'):
         return
     _csrf_token()
 
@@ -4522,38 +4543,46 @@ def guardar_configuracion():
         return redirect(url_for('index'))
 
     cfg = get_configuracion()
-    # Usamos UPLOAD_FOLDER (static/uploads) porque tiene permisos de escritura
-    logo_dir = app.config['UPLOAD_FOLDER']
-    os.makedirs(logo_dir, exist_ok=True) 
+    # static/uploads está montado en solo lectura en producción: usamos /tmp.
+    logo_dir = app.config['LOGO_FOLDER']
 
     nombre = request.form.get('nombre_producto', '').strip()
     if nombre:
         cfg.nombre_producto = nombre
 
+    # El botón "Restaurar logo por defecto" envía este campo: al volver al
+    # nombre original, inject_configuracion usa static/img automáticamente.
+    if request.form.get('logo_default') == '1':
+        cfg.logo = 'logo-FNC.png'
+
     if 'logo' in request.files and request.files['logo'].filename:
         file = request.files['logo']
-        
+
         if not allowed_file(file.filename):
             flash('Formato de archivo no permitido. Solo se aceptan PNG, JPG, JPEG o GIF.', 'danger')
             return redirect(url_for('configuracion'))
-            
+
         ext = file.filename.rsplit('.', 1)[1].lower()
         filename = secure_filename(f"logo_producto_{datetime.now().strftime('%Y%m%d%H%M%S')}.{ext}")
         destino = os.path.join(logo_dir, filename)
-        
+
         try:
-            # Guardado directo (ya probamos que no hay problemas con el archivo)
-            file.save(destino)
-            
-            if os.path.getsize(destino) > 0:
-                cfg.logo = filename
-            else:
-                raise Exception("El archivo guardado está vacío.")
-                
+            os.makedirs(logo_dir, exist_ok=True)
+            # Re-codifica la imagen (valida que no sea HTML/JS con extensión .png)
+            # y la escribe directamente en la carpeta temporal.
+            _guardar_imagen(file, destino)
+            if os.path.getsize(destino) <= 0:
+                raise ValueError('El archivo guardado está vacío.')
+            cfg.logo = filename
         except Exception as e:
+            if os.path.exists(destino):
+                try:
+                    os.remove(destino)
+                except OSError:
+                    pass
             print(f"[ERROR LOGO] Falló el guardado: {str(e)}")
             registrar_error(e, contexto='guardar_configuracion: logo invalido')
-            flash(f'Error al guardar la imagen: {str(e)}', 'danger')
+            flash('No se pudo guardar la imagen. Verifique que sea PNG, JPG o GIF válido.', 'danger')
             return redirect(url_for('configuracion'))
 
     db.session.commit()

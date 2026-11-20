@@ -3185,6 +3185,100 @@ def analisis_predictivo():
     )
 
 
+@app.route('/analisis_predictivo/historial')
+def analisis_predictivo_historial():
+    if 'user_id' not in session:
+        return jsonify({"error": "No autorizado"}), 401
+
+    try:
+        # 1. Leer solicitudes reales desde la BD (no del snapshot)
+        solicitudes = Solicitud.query.all()
+        if not solicitudes:
+            return jsonify({
+                "total": [], "software": {}, "por_nodo": {}, "fechas": [],
+                "n_semanas": 0, "registros": 0, "software_visto": [], "software_keys": [],
+                "meta": {"fresh": False, "stale": False, "segundos": 0}
+            })
+
+        # 2. Agrupar por semanas (basado en fecha_inicio y fecha_finalizacion_estimada)
+        from collections import defaultdict
+        from datetime import timedelta
+        
+        # Encontrar rango de fechas
+        fechas_inicio = [s.fecha_inicio for s in solicitudes if s.fecha_inicio]
+        fechas_fin = [s.fecha_finalizacion_estimada for s in solicitudes if s.fecha_finalizacion_estimada]
+        
+        if not fechas_inicio or not fechas_fin:
+            return jsonify({
+                "total": [], "software": {}, "por_nodo": {}, "fechas": [],
+                "n_semanas": 0, "registros": len(solicitudes), "software_visto": [], "software_keys": [],
+                "meta": {"fresh": True, "stale": False, "segundos": 0}
+            })
+
+        fecha_min = min(fechas_inicio)
+        fecha_max = max(fechas_fin)
+        # Ajustar fecha_min a lunes de esa semana
+        fecha_min = fecha_min - timedelta(days=fecha_min.weekday())
+        
+        # 3. Generar series semanales
+        total_semanas = ((fecha_max - fecha_min).days // 7) + 1
+        series_total = [0] * total_semanas
+        series_software = defaultdict(lambda: [0] * total_semanas)
+        software_visto = set()
+        
+        for s in solicitudes:
+            if not s.fecha_inicio or not s.fecha_finalizacion_estimada:
+                continue
+            inicio = s.fecha_inicio
+            fin = s.fecha_finalizacion_estimada
+            
+            # Determinar en qué semanas cae esta solicitud
+            for i in range(total_semanas):
+                inicio_semana = fecha_min + timedelta(days=i*7)
+                fin_semana = inicio_semana + timedelta(days=6)
+                if inicio <= fin_semana and fin >= inicio_semana:
+                    series_total[i] += 1
+                    sw = (s.software_requerido or 'Desconocido').strip()
+                    software_visto.add(sw)
+                    series_software[sw][i] += 1
+        
+        # 4. Preparar software_keys y nombres
+        sw_list = sorted(software_visto)
+        sw_keys = [sw.lower().replace(' ', '_')[:20] for sw in sw_list]
+        por_software = {k: series_software[sw] for sw, k in zip(sw_list, sw_keys)}
+        
+        # 5. Fechas de referencia (una por semana)
+        fechas_semanas = [(fecha_min + timedelta(days=i*7)).strftime('%Y-%m-%d') for i in range(total_semanas)]
+        
+        # 6. Metadata
+        ahora = datetime.utcnow()
+        segundos = 0
+        if solicitudes:
+            ultima = max(s.fecha_solicitud for s in solicitudes if s.fecha_solicitud)
+            if isinstance(ultima, datetime):
+                segundos = int((ahora - ultima).total_seconds())
+            else:
+                segundos = int((ahora - datetime.combine(ultima, datetime.min.time())).total_seconds())
+        
+        return jsonify({
+            "total": series_total,
+            "software": por_software,
+            "por_nodo": {},
+            "fechas": fechas_semanas,
+            "n_semanas": total_semanas,
+            "registros": len(solicitudes),
+            "software_visto": sw_list,
+            "software_keys": sw_keys,
+            "meta": {
+                "fresh": segundos < 3600,
+                "stale": segundos > 7200,
+                "segundos": segundos
+            }
+        })
+        
+    except Exception as e:
+        registrar_error(e, contexto='analisis_predictivo_historial')
+        return jsonify({"error": "Error interno procesando el historial"}), 500
 @app.route('/solicitud/<int:id>/pdf')
 def solicitud_pdf(id):
     if 'user_id' not in session:

@@ -4510,6 +4510,7 @@ def guardar_configuracion():
 
     cfg = get_configuracion()
     logo_dir = os.path.join(app.root_path, 'static', 'img')
+    os.makedirs(logo_dir, exist_ok=True)  # Asegura que la carpeta exista
 
     nombre = request.form.get('nombre_producto', '').strip()
     if nombre:
@@ -4517,22 +4518,52 @@ def guardar_configuracion():
 
     if 'logo' in request.files and request.files['logo'].filename:
         file = request.files['logo']
-        if file and allowed_file(file.filename):
-            ext = file.filename.rsplit('.', 1)[1].lower()
-            filename = secure_filename(f"logo_producto_{datetime.now().strftime('%Y%m%d%H%M%S')}.{ext}")
-            destino = os.path.join(logo_dir, filename)
-            try:
-                _guardar_imagen(file, destino)
-                cfg.logo = filename
-            except Exception as e:
-                registrar_error(e, contexto='guardar_configuracion: logo invalido')
-                flash('El logo no es una imagen válida o supera el tamaño permitido.', 'danger')
-                return redirect(url_for('configuracion'))
+        
+        # Validar extensión
+        if not allowed_file(file.filename):
+            flash('Formato de archivo no permitido. Solo se aceptan PNG, JPG, JPEG o GIF.', 'danger')
+            return redirect(url_for('configuracion'))
+            
+        ext = file.filename.rsplit('.', 1)[1].lower()
+        filename = secure_filename(f"logo_producto_{datetime.now().strftime('%Y%m%d%H%M%S')}.{ext}")
+        destino = os.path.join(logo_dir, filename)
+        
+        try:
+            if _HAS_PIL:
+                # Intentamos procesar con PIL (Pillow) para validar y redimensionar
+                img = Image.open(file)
+                
+                # Si la imagen es muy grande, la redimensionamos (opcional)
+                # Esto evita que el logo rompa el diseño del sidebar
+                max_size = (600, 600)
+                if img.width > max_size[0] or img.height > max_size[1]:
+                    img.thumbnail(max_size, Image.Resampling.LANCZOS)
+                
+                # Convertir a RGB si tiene transparencia (RGBA) o paleta (P), 
+                # para asegurar que se guarde correctamente en cualquier formato
+                if img.mode in ("RGBA", "P"):
+                    img = img.convert("RGB")
+                
+                # Guardamos directamente en el destino
+                img.save(destino, format='PNG')
+            else:
+                # Fallback si no está Pillow: guardamos el archivo tal cual
+                file.seek(0)
+                file.save(destino)
+            
+            # Si todo salió bien, actualizamos el nombre en la BD
+            cfg.logo = filename
+            
+        except Exception as e:
+            # Registramos el error real para debug
+            print(f"[ERROR LOGO] Falló el guardado: {str(e)}")
+            registrar_error(e, contexto='guardar_configuracion: logo invalido')
+            flash(f'Error al procesar la imagen. Asegurate de que no esté dañada y pese menos de 5MB.', 'danger')
+            return redirect(url_for('configuracion'))
 
     db.session.commit()
-    flash('Configuración actualizada.', 'success')
+    flash('Configuración actualizada correctamente.', 'success')
     return redirect(url_for('configuracion'))
-
 
 @app.route('/configuracion/guardar-arandu', methods=['POST'])
 def guardar_config_arandu():

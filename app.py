@@ -2981,6 +2981,37 @@ def rechazar_solicitud(id):
     return redirect(url_for('dashboard'))
 
 
+def _eliminar_proyectos_de_solicitudes(ids_solicitudes):
+    """Borra aprobaciones, proyectos y participaciones de esas solicitudes."""
+    ids_solicitudes = list(ids_solicitudes)
+    if not ids_solicitudes:
+        return
+
+    aprobaciones = SolicitudAprobada.query.filter(
+        SolicitudAprobada.id_solicitud_origen.in_(ids_solicitudes)
+    ).all()
+    if not aprobaciones:
+        return
+
+    ids_aprobaciones = [a.id_solicitud_aprobada for a in aprobaciones]
+    proyectos = Proyecto.query.filter(
+        Proyecto.id_solicitud_aprobada.in_(ids_aprobaciones)
+    ).all()
+    ids_proyectos = [p.id_proyecto for p in proyectos]
+
+    if ids_proyectos:
+        ParticipacionProyecto.query.filter(
+            ParticipacionProyecto.id_proyecto.in_(ids_proyectos)
+        ).delete(synchronize_session=False)
+        Proyecto.query.filter(
+            Proyecto.id_proyecto.in_(ids_proyectos)
+        ).delete(synchronize_session=False)
+
+    SolicitudAprobada.query.filter(
+        SolicitudAprobada.id_solicitud_aprobada.in_(ids_aprobaciones)
+    ).delete(synchronize_session=False)
+
+
 @app.route('/solicitud/<int:id>/borrar', methods=['POST'])
 def borrar_solicitud(id):
     if 'user_id' not in session:
@@ -2994,13 +3025,19 @@ def borrar_solicitud(id):
         flash('No tiene permisos para eliminar esta solicitud', 'danger')
         return redirect(url_for('dashboard'))
 
-    HistorialSolicitud.query.filter_by(id_solicitud=solicitud.id_solicitud).delete()
-    aprobacion = SolicitudAprobada.query.filter_by(id_solicitud_origen=solicitud.id_solicitud).first()
-    if aprobacion:
-        Proyecto.query.filter_by(id_solicitud_aprobada=aprobacion.id_solicitud_aprobada).delete()
-        db.session.delete(aprobacion)
-    db.session.delete(solicitud)
-    db.session.commit()
+    try:
+        HistorialSolicitud.query.filter_by(
+            id_solicitud=solicitud.id_solicitud
+        ).delete(synchronize_session=False)
+        _eliminar_proyectos_de_solicitudes([solicitud.id_solicitud])
+        db.session.delete(solicitud)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        registrar_error(e, contexto='borrar_solicitud')
+        flash(f'No se pudo eliminar la solicitud #{id}.', 'danger')
+        return redirect(url_for('dashboard'))
+
     flash(f'Solicitud #{id} eliminada permanentemente', 'info')
     return redirect(url_for('dashboard'))
 
@@ -5668,6 +5705,55 @@ def cargar_csv():
 
     return render_template('cargar_csv.html', resultado=None,
                            unread_count=unread_count, unread_notifs=unread_notifs)
+
+
+@app.route('/exportar-csv', methods=['GET'])
+def exportar_csv():
+    """Exporta las solicitudes en el formato esperado por /cargar-csv."""
+    if 'user_id' not in session or not session.get('is_admin'):
+        flash('Acceso no autorizado', 'danger')
+        return redirect(url_for('index'))
+
+    columnas = [
+        'nombre_solicitante', 'correo_solicitante', 'facultad', 'carrera',
+        'nombre_proyecto', 'asignatura_modulo', 'profesor_tutor',
+        'software_requerido', 'fecha_inicio', 'fecha_finalizacion_estimada',
+        'fecha_solicitud', 'estado', 'observaciones', 'acceso_nodos',
+        'maquina_virtual', 'autorizado_por', 'detalles_mv',
+    ]
+
+    def valor_csv(solicitud, columna):
+        valor = getattr(solicitud, columna)
+        if valor is None:
+            return ''
+        if isinstance(valor, bool):
+            return 'SÍ' if valor else 'NO'
+        if hasattr(valor, 'isoformat'):
+            return valor.isoformat()
+        return str(valor)
+
+    try:
+        solicitudes = Solicitud.query.order_by(Solicitud.id_solicitud).all()
+        salida = io.StringIO(newline='')
+        escritor = csv.DictWriter(salida, fieldnames=columnas,
+                                  lineterminator='\r\n')
+        escritor.writeheader()
+        for solicitud in solicitudes:
+            escritor.writerow({
+                columna: valor_csv(solicitud, columna) for columna in columnas
+            })
+    except Exception as e:
+        registrar_error(e, contexto='exportar_csv')
+        flash('No se pudo generar el CSV de solicitudes.', 'danger')
+        return redirect(url_for('cargar_csv'))
+
+    respuesta = make_response(salida.getvalue().encode('utf-8-sig'))
+    respuesta.headers['Content-Type'] = 'text/csv; charset=utf-8'
+    respuesta.headers['Content-Disposition'] = (
+        f'attachment; filename=solicitudes_{datetime.now():%Y%m%d}.csv'
+    )
+    respuesta.headers['X-Content-Type-Options'] = 'nosniff'
+    return respuesta
 
 
 def run_migrations():

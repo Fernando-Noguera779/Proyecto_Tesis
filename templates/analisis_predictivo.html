@@ -100,6 +100,24 @@
         }
         .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
         .panel-head .sub { color: var(--pred-muted); font-size: .78rem; }
+
+        /* Secciones desplegables: cerradas ocupan solo el encabezado */
+        .section-collapse { padding: 0; overflow: hidden; }
+        .section-collapse > summary {
+            list-style: none; cursor: pointer; user-select: none;
+            display: flex; justify-content: space-between; align-items: center; gap: 12px;
+            padding: 12px 16px;
+        }
+        .section-collapse > summary::-webkit-details-marker { display: none; }
+        .section-collapse > summary:hover { background: var(--accent-soft); }
+        .section-title { display: flex; flex-direction: column; gap: 2px; font-size: 1.05rem; font-weight: 800; }
+        .section-title .sub { color: var(--pred-muted); font-size: .76rem; font-weight: 500; }
+        .section-toggle { color: var(--pred-muted); font-size: .85rem; transition: transform .2s ease; }
+        .section-collapse[open] > summary { border-bottom: 1px solid var(--pred-border); }
+        .section-collapse[open] > summary .section-toggle { transform: rotate(90deg); }
+        .section-body { padding: 16px 18px 18px; }
+        .section-body > :last-child { margin-bottom: 0; }
+
         .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px; }
         .charts-grid .panel { margin-bottom: 0; }
         .chart-panel.span2 { grid-column: 1 / -1; }
@@ -298,172 +316,196 @@
 
             <section id="cards" class="cards-grid"></section>
 
-            <section class="panel">
-                <div class="panel-head">
-                    <div>
-                        <h2 class="fw-bold">Parámetros configurables</h2>
-                        <p class="sub">Ajuste λ, duración, tasa de fuga (α), margen y límites por software.</p>
+            <details class="panel section-collapse" id="sectionParams" open>
+                <summary>
+                    <span class="section-title">
+                        <span><i class="fas fa-sliders-h me-2 text-primary"></i>Parámetros configurables</span>
+                        <span class="sub">Ajuste λ, duración, tasa de fuga (α), margen y límites por software.</span>
+                    </span>
+                    <span class="section-toggle"><i class="fas fa-chevron-right"></i></span>
+                </summary>
+                <div class="section-body">
+                    <div class="d-flex justify-content-end mb-2 no-export">
+                        <button id="btnDefaults" class="pbtn pbtn-ghost pbtn-sm">Restaurar valores por defecto</button>
                     </div>
-                    <button id="btnDefaults" class="pbtn pbtn-ghost pbtn-sm">Restaurar valores por defecto</button>
-                </div>
-                <div id="paramsGrid" class="params-grid"></div>
+                    <div id="paramsGrid" class="params-grid"></div>
 
-                <div class="global-controls no-export">
-                    <div class="field">
-                        <label for="serviceLevel">Nivel de servicio</label>
-                        <select id="serviceLevel">
-                            <option value="0.90">90%</option>
-                            <option value="0.95" selected>95%</option>
-                            <option value="0.99">99%</option>
-                        </select>
+                    <div class="global-controls no-export">
+                        <div class="field">
+                            <label for="serviceLevel">Nivel de servicio</label>
+                            <select id="serviceLevel">
+                                <option value="0.90">90%</option>
+                                <option value="0.95" selected>95%</option>
+                                <option value="0.99">99%</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="iterations">Iteraciones Monte Carlo</label>
+                            <select id="iterations">
+                                <option value="2500">2.500</option>
+                                <option value="5000">5.000</option>
+                                <option value="10000" selected>10.000</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="spikeMargin" title="Incrementa la recomendación para cubrir picos imprevistos, cola y trabajos prioritarios (control de subcompra).">Margen de pico (cola/prioridad)</label>
+                            <select id="spikeMargin">
+                                <option value="0">0%</option>
+                                <option value="0.10">10%</option>
+                                <option value="0.20" selected>20%</option>
+                                <option value="0.35">35%</option>
+                                <option value="0.50">50%</option>
+                            </select>
+                        </div>
+                        <button id="btnSimulate" class="pbtn pbtn-primary">
+                            <i class="fas fa-play me-1"></i>Ejecutar Simulación
+                        </button>
                     </div>
-                    <div class="field">
-                        <label for="iterations">Iteraciones Monte Carlo</label>
-                        <select id="iterations">
-                            <option value="2500">2.500</option>
-                            <option value="5000">5.000</option>
-                            <option value="10000" selected>10.000</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="spikeMargin" title="Incrementa la recomendación para cubrir picos imprevistos, cola y trabajos prioritarios (control de subcompra).">Margen de pico (cola/prioridad)</label>
-                        <select id="spikeMargin">
-                            <option value="0">0%</option>
-                            <option value="0.10">10%</option>
-                            <option value="0.20" selected>20%</option>
-                            <option value="0.35">35%</option>
-                            <option value="0.50">50%</option>
-                        </select>
-                    </div>
-                    <button id="btnSimulate" class="pbtn pbtn-primary">
-                        <i class="fas fa-play me-1"></i>Ejecutar Simulación
-                    </button>
-                </div>
 
-                <div class="mc-progress-wrap" id="progressArea">
-                    <div class="mc-progress-track"><div class="mc-progress-bar" id="progressBar"></div></div>
-                    <div class="mc-progress-text">
-                        <span id="progressMsg">Simulando…</span>
-                        <span id="progressPct">0%</span>
-                    </div>
-                </div>
-            </section>
-
-            <section class="panel">
-                <div class="panel-head">
-                    <div>
-                        <h2 class="fw-bold">Ajuste manual de licencias</h2>
-                        <p class="sub">Sobrescriba la recomendación automática si lo requiere. Se dispara alerta amarilla si difiere &gt;30%.</p>
+                    <div class="mc-progress-wrap" id="progressArea">
+                        <div class="mc-progress-track"><div class="mc-progress-bar" id="progressBar"></div></div>
+                        <div class="mc-progress-text">
+                            <span id="progressMsg">Simulando…</span>
+                            <span id="progressPct">0%</span>
+                        </div>
                     </div>
                 </div>
-                <div id="manualGrid" class="params-grid"></div>
-            </section>
+            </details>
 
-            <section class="charts-grid">
-                <div class="panel chart-panel span2">
-                    <div class="chart-title">
-                        <h3 class="fw-bold">Demanda temporal · próximos 30 días (banda de confianza 80%)</h3>
-                        <span class="sub">Promedio diario de trabajos concurrentes</span>
-                    </div>
-                    <div class="chart-box"><canvas id="chartDemanda"></canvas></div>
+            <details class="panel section-collapse" id="sectionManual">
+                <summary>
+                    <span class="section-title">
+                        <span><i class="fas fa-edit me-2 text-primary"></i>Ajuste manual de licencias</span>
+                        <span class="sub">Sobrescriba la recomendación automática si lo requiere. Se dispara alerta amarilla si difiere &gt;30%.</span>
+                    </span>
+                    <span class="section-toggle"><i class="fas fa-chevron-right"></i></span>
+                </summary>
+                <div class="section-body">
+                    <div id="manualGrid" class="params-grid"></div>
                 </div>
+            </details>
 
-                <div class="panel chart-panel">
-                    <div class="chart-title">
-                        <h3 class="fw-bold">Distribución de demanda simulada</h3>
-                        <select id="histSoftware"></select>
+            <details class="panel section-collapse" id="sectionCharts">
+                <summary>
+                    <span class="section-title">
+                        <span><i class="fas fa-chart-line me-2 text-primary"></i>Gráficos de la simulación</span>
+                        <span class="sub">Demanda, distribución, comparativa y sensibilidad · clic para desplegar</span>
+                    </span>
+                    <span class="section-toggle"><i class="fas fa-chevron-right"></i></span>
+                </summary>
+                <div class="section-body">
+                    <section class="charts-grid">
+                        <div class="panel chart-panel span2">
+                            <div class="chart-title">
+                                <h3 class="fw-bold">Demanda temporal · próximos 30 días (banda de confianza 80%)</h3>
+                                <span class="sub">Promedio diario de trabajos concurrentes</span>
+                            </div>
+                            <div class="chart-box"><canvas id="chartDemanda"></canvas></div>
+                        </div>
+
+                        <div class="panel chart-panel">
+                            <div class="chart-title">
+                                <h3 class="fw-bold">Distribución de demanda simulada</h3>
+                                <select id="histSoftware"></select>
+                            </div>
+                            <div class="chart-box"><canvas id="chartHist"></canvas></div>
+                        </div>
+
+                        <div class="panel chart-panel">
+                            <div class="chart-title">
+                                <h3 class="fw-bold">Comparativa por software</h3>
+                                <span class="sub">Recomendación vs límites</span>
+                            </div>
+                            <div class="chart-box"><canvas id="chartCompare"></canvas></div>
+                        </div>
+
+                        <div class="panel chart-panel span2">
+                        <div class="chart-title">
+                            <h3 class="fw-bold">Sensibilidad de la recomendación (estimación rápida Erlang)</h3>
+                            <select id="sensSoftware"></select>
+                        </div>
+                        <div class="chart-box"><canvas id="chartSens"></canvas></div>
                     </div>
-                    <div class="chart-box"><canvas id="chartHist"></canvas></div>
+                    </section>
                 </div>
+            </details>
 
-                <div class="panel chart-panel">
-                    <div class="chart-title">
-                        <h3 class="fw-bold">Comparativa por software</h3>
-                        <span class="sub">Recomendación vs límites</span>
-                    </div>
-                    <div class="chart-box"><canvas id="chartCompare"></canvas></div>
-                </div>
-
-                <div class="panel chart-panel span2">
-                    <div class="chart-title">
-                        <h3 class="fw-bold">Sensibilidad de la recomendación (estimación rápida Erlang)</h3>
-                        <select id="sensSoftware"></select>
-                    </div>
-                    <div class="chart-box"><canvas id="chartSens"></canvas></div>
-                </div>
-            </section>
-
-            <section class="panel no-export">
-                <div class="panel-head">
-                    <div>
-                        <h2 class="fw-bold"><i class="fas fa-shield-halved me-2 text-primary"></i>Control de fuga de datos (backtesting)</h2>
-                        <p class="sub">Valida que la predicción no use información futura: ajusta con datos pasados (train) y evalúa contra datos futuros (test). Un modelo correcto no reporta error cero.</p>
-                    </div>
-                    <div class="d-flex align-items-center gap-2 flex-wrap">
+            <details class="panel section-collapse no-export" id="sectionBacktest">
+                <summary>
+                    <span class="section-title">
+                        <span><i class="fas fa-shield-halved me-2 text-primary"></i>Control de fuga de datos (backtesting)</span>
+                        <span class="sub">Valida que la predicción no use información futura: ajusta con datos pasados (train) y evalúa contra datos futuros (test).</span>
+                    </span>
+                    <span class="section-toggle"><i class="fas fa-chevron-right"></i></span>
+                </summary>
+                <div class="section-body">
+                    <div class="d-flex align-items-center gap-2 flex-wrap mb-3">
                         <span class="chip chip-neutral" id="slurmSourceChip" title="Origen de la serie histórica">
                             <span class="dot"></span>Fuente: SLURM REST
                         </span>
                         <span id="leakBadge" class="chip chip-neutral"><span class="dot"></span>Cargando…</span>
                     </div>
-                </div>
-                <div class="leak-stats" id="leakStats"></div>
-                <div class="panel-head" style="margin-top:14px">
-                    <div class="d-flex align-items-center gap-2 flex-wrap">
-                        <label class="leak-label" for="leakSoftware">Tipo de software (X):</label>
-                        <select id="leakSoftware">
-                            <option value="total">Total (todos los softwares)</option>
-                        </select>
-                        <label class="leak-label" for="leakNode">Nodo:</label>
-                        <select id="leakNode">
-                            <option value="total">Total</option>
-                            <option value="C1">C1</option>
-                            <option value="C2">C2</option>
-                            <option value="C3">C3</option>
-                            <option value="C4">C4</option>
-                        </select>
+                    <div class="leak-stats" id="leakStats"></div>
+                    <div class="panel-head" style="margin-top:14px">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <label class="leak-label" for="leakSoftware">Tipo de software (X):</label>
+                            <select id="leakSoftware">
+                                <option value="total">Total (todos los softwares)</option>
+                            </select>
+                            <label class="leak-label" for="leakNode">Nodo:</label>
+                            <select id="leakNode">
+                                <option value="total">Total</option>
+                                <option value="C1">C1</option>
+                                <option value="C2">C2</option>
+                                <option value="C3">C3</option>
+                                <option value="C4">C4</option>
+                            </select>
+                        </div>
                     </div>
-                </div>
-                <div class="panel chart-panel span2">
-                    <div class="chart-title">
-                        <h3 class="fw-bold">Histórico real vs backtest (train/test)</h3>
-                        <span class="sub">Serie semanal real desde la BD · train (pasado) → test (futuro)</span>
+                    <div class="panel chart-panel span2">
+                        <div class="chart-title">
+                            <h3 class="fw-bold">Histórico real vs backtest (train/test)</h3>
+                            <span class="sub">Serie semanal real desde la BD · train (pasado) → test (futuro)</span>
+                        </div>
+                        <div class="chart-box" style="height:300px"><canvas id="chartLeak"></canvas></div>
                     </div>
-                    <div class="chart-box" style="height:300px"><canvas id="chartLeak"></canvas></div>
+                    <p class="leak-note" id="leakNote"></p>
                 </div>
-                <p class="leak-note" id="leakNote"></p>
-            </section>
+            </details>
 
-            <section class="panel">
-                <div class="panel-head">
-                    <div>
-                        <h2 class="fw-bold">Historial de trabajos (ejemplo)</h2>
-                        <p class="sub">20 registros simulados · clic en encabezados para ordenar</p>
-                    </div>
+            <details class="panel section-collapse" id="sectionHistory">
+                <summary>
+                    <span class="section-title">
+                        <span><i class="fas fa-table me-2 text-primary"></i>Historial de trabajos (ejemplo)</span>
+                        <span class="sub">20 registros simulados · clic en encabezados para ordenar</span>
+                    </span>
                     <span class="table-count" id="tableCount"></span>
+                </summary>
+                <div class="section-body">
+                    <div class="table-filters">
+                        <select id="filterSoftware">
+                            <option value="todos">Todos los softwares</option>
+                        </select>
+                        <input type="text" id="filterText" placeholder="Buscar (software, estado, fecha…)">
+                    </div>
+                    <div class="hist-table-wrap">
+                        <table class="hist-table">
+                            <thead>
+                                <tr>
+                                    <th data-key="fecha">Fecha/Hora <span class="arrow"></span></th>
+                                    <th data-key="software">Software <span class="arrow"></span></th>
+                                    <th data-key="duracion">Duración (min) <span class="arrow"></span></th>
+                                    <th data-key="cpus">CPUs <span class="arrow"></span></th>
+                                    <th data-key="ram">RAM (GB) <span class="arrow"></span></th>
+                                    <th data-key="gpu">GPU <span class="arrow"></span></th>
+                                    <th data-key="estado">Estado <span class="arrow"></span></th>
+                                </tr>
+                            </thead>
+                            <tbody id="tableBody"></tbody>
+                        </table>
+                    </div>
                 </div>
-                <div class="table-filters">
-                    <select id="filterSoftware">
-                        <option value="todos">Todos los softwares</option>
-                    </select>
-                    <input type="text" id="filterText" placeholder="Buscar (software, estado, fecha…)">
-                </div>
-                <div class="hist-table-wrap">
-                    <table class="hist-table">
-                        <thead>
-                            <tr>
-                                <th data-key="fecha">Fecha/Hora <span class="arrow"></span></th>
-                                <th data-key="software">Software <span class="arrow"></span></th>
-                                <th data-key="duracion">Duración (min) <span class="arrow"></span></th>
-                                <th data-key="cpus">CPUs <span class="arrow"></span></th>
-                                <th data-key="ram">RAM (GB) <span class="arrow"></span></th>
-                                <th data-key="gpu">GPU <span class="arrow"></span></th>
-                                <th data-key="estado">Estado <span class="arrow"></span></th>
-                            </tr>
-                        </thead>
-                        <tbody id="tableBody"></tbody>
-                    </table>
-                </div>
-            </section>
+            </details>
 
             <footer>Modelo: Erlang (estimación rápida) + Monte Carlo 10.000 iteraciones sobre 720 h (30 días) · Predicción calibrada con el historial real de la BD y validada con backtest temporal (control de fuga de datos).</footer>
         </div>
@@ -1399,7 +1441,22 @@
                 jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
                 pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
             };
-            html2pdf().set(opt).from(el).save();
+
+            // El PDF incluye los gráficos aunque sus secciones estén plegadas en pantalla
+            const secciones = Array.from(document.querySelectorAll('details.section-collapse'));
+            const estados = secciones.map(s => s.open);
+            secciones.forEach(s => { s.open = true; });
+            const restaurar = () => secciones.forEach((s, i) => { s.open = estados[i]; });
+
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                Object.values(state.charts).forEach(chart => { if (chart) chart.resize(); });
+                try {
+                    html2pdf().set(opt).from(el).save().then(restaurar, restaurar);
+                } catch (e) {
+                    restaurar();
+                    throw e;
+                }
+            }));
         }
 
         function buildLeakChart() {
@@ -1596,6 +1653,16 @@
         }
 
         function bindEvents() {
+            // Chart.js debe recalcular el tamaño cuando una sección pasa de oculta a visible
+            document.querySelectorAll('details.section-collapse').forEach(det => {
+                det.addEventListener('toggle', () => {
+                    if (!det.open) return;
+                    requestAnimationFrame(() => {
+                        Object.values(state.charts).forEach(chart => { if (chart) chart.resize(); });
+                    });
+                });
+            });
+
             document.getElementById('btnSimulate').addEventListener('click', runSimulation);
             document.getElementById('serviceLevel').addEventListener('change', runSimulation);
             document.getElementById('iterations').addEventListener('change', runSimulation);

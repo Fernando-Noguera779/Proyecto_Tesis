@@ -60,7 +60,7 @@
                 <p class="text-muted">Importa y exporta solicitudes masivamente desde y hacia CSV.</p>
             </div>
             <div class="d-flex gap-2">
-                <a href="/exportar-csv" class="btn btn-outline-secondary">
+                <a href="{{ url_for('exportar_csv') }}" class="btn btn-outline-secondary">
                     <i class="fas fa-download me-1"></i>Exportar CSV
                 </a>
                 <button type="button" class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#modalBorrarTodas">

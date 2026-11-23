@@ -4628,6 +4628,15 @@ def get_unread_notifications(user_id):
 # permitidos, ej. "ls,cat,pwd,whoami,squeue". La blacklist sigue activa como defensa adicional.
 TERMINAL_ALLOWLIST = [c.strip() for c in (os.environ.get('TERMINAL_ALLOWLIST') or '').split(',') if c.strip()] or None
 
+# Binarios que viven dentro de slurmctld, no en el PATH del host. Al escribir
+# "sinfo" en la terminal web se ejecutan dentro del contenedor (Igual que el
+# "docker exec slurmctld sinfo" que funciona por SSH).
+SLURM_BINARIOS_TERMINAL = {
+    'sinfo', 'squeue', 'sacct', 'sreport', 'scontrol', 'sbatch', 'scancel',
+    'sstat', 'sacctmgr', 'srun', 'salloc', 'sattach', 'sbcast', 'sprio',
+    'sshare', 'smap', 'sview', 'seff',
+}
+
 
 @app.route('/terminal/exec', methods=['POST'])
 def terminal_exec():
@@ -4697,13 +4706,22 @@ def terminal_exec():
     app.logger.info('terminal_exec: user_id=%s cmd_len=%s cmd_prefix=%s', user.id_usuario, len(command), command[:50])
 
     try:
-        ssh = _ssh_connect(ssh_config, timeout=10)
-        stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
-        output = stdout.read().decode('utf-8', errors='replace')
-        error = stderr.read().decode('utf-8', errors='replace')
-        ssh.close()
-        if error:
-            output += error
+        primer_token = command.strip().split()[0].lower()
+        if primer_token in SLURM_BINARIOS_TERMINAL:
+            # Los comandos de Slurm no están en el host: se envían a
+            # slurmctld con el mismo mecanismo usado por sacct/sreport.
+            ok, salida, error = _slurm_comando_remoto(command, timeout=30)
+            output = salida or ''
+            if not ok:
+                output += (error or 'No se pudo conectar con slurmctld.') + '\n'
+        else:
+            ssh = _ssh_connect(ssh_config, timeout=10)
+            stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
+            output = stdout.read().decode('utf-8', errors='replace')
+            error = stderr.read().decode('utf-8', errors='replace')
+            ssh.close()
+            if error:
+                output += error
         if not output.strip():
             output = 'Comando ejecutado correctamente (sin salida)\n'
         return jsonify({'output': output})
@@ -5856,12 +5874,20 @@ _CSV_MAX_BYTES = 5 * 1024 * 1024
 
 
 def _csv_fecha(valor, obligatoria=True):
-    """Parsea AAAA-MM-DD (formato de exportación) o DD/MM/AAAA."""
+    """Parsea AAAA-MM-DD, ISO datetime o DD/MM/AAAA.
+
+    Algunas exportaciones (y este CSV) serializan ``fecha_solicitud`` como
+    ``AAAA-MM-DDTHH:MM:SS``; ``fromisoformat`` también cubre ese caso.
+    """
     texto = (valor or '').strip()
     if not texto:
         if obligatoria:
             raise ValueError('la fecha es obligatoria')
         return None
+    try:
+        return datetime.fromisoformat(texto.replace('Z', '+00:00')).date()
+    except ValueError:
+        pass
     for formato in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y'):
         try:
             return datetime.strptime(texto, formato).date()

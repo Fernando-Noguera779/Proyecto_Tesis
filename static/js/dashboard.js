@@ -49,52 +49,12 @@ if (document.getElementById('slurmFreshness')) {
     setInterval(refresh, 60000);
 }
 
-// Llaves SSH
-let llavePrivadaGlobal = '', usuarioGlobal = '';
-
-async function generarLlaves(id) {
-    if (!confirm('¿Generar llaves SSH? Se creará una cuenta Unix en el clúster.')) return;
-    const btn = event.target.closest('button');
-    const orig = btn.innerHTML;
-    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; btn.disabled = true;
-    try {
-        const res = await fetch(`/admin/generar-llaves/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-        const data = await res.json();
-        if (data.success) mostrarModalLlaves(data);
-        else alert('Error: ' + (data.error || 'Desconocido'));
-    } catch (err) { alert('Error de conexión: ' + err.message); }
-    finally { btn.innerHTML = orig; btn.disabled = false; }
+// Llaves SSH: la implementación real está en templates/_ssh_key_modal.html.
+// Estos alias solo evitan romper llamadas antiguas desde código cacheado.
+function generarLlaves(id) {
+    if (window.abrirModalSSH) window.abrirModalSSH(id);
 }
 
-async function regenerarLlaves(id, btn) {
-    if (!confirm('⚠️ ¿Regenerar las claves SSH? La anterior dejará de funcionar.')) return;
-    const orig = btn ? btn.innerHTML : '';
-    if (btn) { btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; btn.disabled = true; }
-    try {
-        const res = await fetch(`/admin/regenerar-llaves/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.success) { alert('Error: ' + (data.error || `HTTP ${res.status}`)); return; }
-        mostrarModalLlaves(data);
-    } catch (err) { alert('Error de conexión: ' + err.message); }
-    finally { if (btn) { btn.innerHTML = orig; btn.disabled = false; } }
-}
-
-function mostrarModalLlaves(data) {
-    llavePrivadaGlobal = data.llave_privada;
-    usuarioGlobal = data.usuario;
-    document.getElementById('modalSshUser').textContent = data.usuario;
-    document.getElementById('modalSshHost').textContent = `${data.host_usado} (Puerto: ${data.puerto_usado})`;
-    document.getElementById('modalSshKey').value = data.llave_privada;
-    document.getElementById('modalCmdSsh').textContent = `ssh -i id_rsa_${data.usuario} ${data.usuario}@${data.host_usado} -p ${data.puerto_usado}`;
-    new bootstrap.Modal(document.getElementById('modalLlavesSSH')).show();
-}
-
-function descargarLlaveSSH() {
-    if (!llavePrivadaGlobal) return;
-    const blob = new Blob([llavePrivadaGlobal], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = `id_rsa_${usuarioGlobal}`;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+function regenerarLlaves(id) {
+    if (window.abrirModalSSH) window.abrirModalSSH(id);
 }

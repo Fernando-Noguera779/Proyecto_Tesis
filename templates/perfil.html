@@ -99,10 +99,27 @@
 
                     <div class="mt-5 pt-4 border-top border-secondary border-opacity-25">
                         <h5 class="fw-bold mb-4">Seguridad</h5>
-                        <button class="btn btn-outline-dark br-075" data-bs-toggle="modal"
-                            data-bs-target="#modalPassword">
-                            <i class="fas fa-key me-2"></i> Cambiar Contraseña
-                        </button>
+                        <div class="d-flex flex-wrap gap-2">
+                            <button class="btn btn-outline-dark br-075" data-bs-toggle="modal"
+                                data-bs-target="#modalPassword">
+                                <i class="fas fa-key me-2"></i> Cambiar Contraseña
+                            </button>
+                            {% if not is_admin and solicitudes_ssh %}
+                            <button class="btn btn-warning br-075" onclick="abrirModalSSH({{ solicitudes_ssh[0].id_solicitud }})"
+                                    title="Gestionar llave SSH del clúster">
+                                <i class="fas fa-key me-2"></i> Gestionar Llave SSH
+                            </button>
+                            {% endif %}
+                        </div>
+                        {% if is_admin %}
+                        <p class="x-small text-muted mt-3 mb-0">
+                            Como administrador, la auditoría y revocación de llaves se realiza desde el botón de llave amarilla del Dashboard.
+                        </p>
+                        {% elif not solicitudes_ssh %}
+                        <p class="x-small text-muted mt-3 mb-0">
+                            La gestión de llaves SSH estará disponible cuando tengas una solicitud autorizada con acceso a nodos.
+                        </p>
+                        {% endif %}
                     </div>
                 </div>
             </div>
@@ -170,6 +187,10 @@
             </div>
         </div>
     </div>
+
+    {% if not is_admin and solicitudes_ssh %}
+    {% include '_ssh_key_modal.html' %}
+    {% endif %}
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>

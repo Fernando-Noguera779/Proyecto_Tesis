@@ -151,3 +151,36 @@ CREATE TABLE IF NOT EXISTS configuracion_sistema (
     actualizada TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- --- Tabla: claves_ssh (solo pública; NUNCA llave privada) ---------------
+-- Nota: no se declaran FK físicas porque el esquema legacy no garantiza
+-- PRIMARY KEY en usuarios/solicitudes en todas las instalaciones.
+CREATE TABLE IF NOT EXISTS claves_ssh (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    solicitud_id INTEGER NOT NULL,
+    public_key TEXT NOT NULL,
+    fingerprint CHARACTER VARYING(128) NOT NULL,
+    status CHARACTER VARYING(10) NOT NULL DEFAULT 'ACTIVE',
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITHOUT TIME ZONE,
+    CONSTRAINT ck_claves_ssh_status CHECK (status IN ('ACTIVE', 'REVOKED'))
+);
+
+CREATE INDEX IF NOT EXISTS ix_claves_ssh_solicitud_status
+    ON claves_ssh (solicitud_id, status);
+
+-- --- Tabla: auditoria_ssh (eventos KEY_GENERATED/UPLOADED/REVOKED) ------
+CREATE TABLE IF NOT EXISTS auditoria_ssh (
+    id SERIAL PRIMARY KEY,
+    fecha TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    evento CHARACTER VARYING(30) NOT NULL,
+    user_id INTEGER,
+    solicitud_id INTEGER NOT NULL,
+    fingerprint CHARACTER VARYING(128),
+    detalle TEXT,
+    ip_origen CHARACTER VARYING(64)
+);
+
+CREATE INDEX IF NOT EXISTS ix_auditoria_ssh_fecha ON auditoria_ssh (fecha DESC);
+CREATE INDEX IF NOT EXISTS ix_auditoria_ssh_solicitud ON auditoria_ssh (solicitud_id);
+

@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-from flask import Flask, render_template, request, redirect, url_for, flash, session, make_response, jsonify, abort, send_from_directory
+from flask import (Flask, render_template, request, redirect, url_for, flash,
+                   session, make_response, jsonify, abort, send_from_directory,
+                   has_request_context)
 import paramiko
 import re
 import io
@@ -39,6 +41,7 @@ from itsdangerous import URLSafeTimedSerializer
 # ── API REST SLURM (HMAC) ─────────────────────────────────────────────
 import hmac
 import hashlib
+import base64
 import secrets
 import socket
 from functools import wraps
@@ -542,6 +545,66 @@ class HistorialSolicitud(db.Model):
         self.estado_nuevo = estado_nuevo
         self.id_usuario = id_usuario
         self.observacion = observacion
+
+class ClaveSSH(db.Model):
+    """Llave pública SSH autorizada para una solicitud.
+
+    NUNCA existe un campo de llave privada: el par ed25519 se genera en memoria,
+    la pública se sincroniza al clúster y la privada se entrega una sola vez al
+    navegador del investigador dentro de la respuesta HTTP.
+    """
+    __tablename__ = 'claves_ssh'
+    id = db.Column(db.Integer, primary_key=True)
+    # Sin ForeignKey física: el esquema legacy de usuarios/solicitudes no
+    # garantiza PRIMARY KEY en todas las instalaciones (ver database_schema.sql).
+    user_id = db.Column(db.Integer, nullable=False, index=True)
+    solicitud_id = db.Column(db.Integer, nullable=False, index=True)
+    public_key = db.Column(db.Text, nullable=False)
+    fingerprint = db.Column(db.String(128), nullable=False, index=True)
+    status = db.Column(db.String(10), nullable=False, default='ACTIVE')
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    expires_at = db.Column(db.DateTime, nullable=True)
+
+    __table_args__ = (
+        db.Index('ix_claves_ssh_solicitud_status', 'solicitud_id', 'status'),
+        db.CheckConstraint("status IN ('ACTIVE', 'REVOKED')",
+                           name='ck_claves_ssh_status'),
+    )
+
+    # Sin relationship ORM: las consultas se hacen por solicitud_id/user_id,
+    # evitando FK/viewonly que el esquema legacy no puede garantizar.
+
+    def __init__(self, user_id, solicitud_id, public_key, fingerprint,
+                 expires_at=None, status='ACTIVE'):
+        self.user_id = user_id
+        self.solicitud_id = solicitud_id
+        self.public_key = public_key
+        self.fingerprint = fingerprint
+        self.status = status
+        self.expires_at = expires_at
+
+
+class AuditoriaSSH(db.Model):
+    """Registro inmutable de eventos de llaves (KEY_*)."""
+    __tablename__ = 'auditoria_ssh'
+    id = db.Column(db.Integer, primary_key=True)
+    fecha = db.Column(db.DateTime, nullable=False, default=datetime.now, index=True)
+    evento = db.Column(db.String(30), nullable=False, index=True)
+    user_id = db.Column(db.Integer, nullable=True)
+    solicitud_id = db.Column(db.Integer, nullable=False, index=True)
+    fingerprint = db.Column(db.String(128), nullable=True)
+    detalle = db.Column(db.Text, nullable=True)
+    ip_origen = db.Column(db.String(64), nullable=True)
+
+    def __init__(self, evento, solicitud_id, user_id=None, fingerprint=None,
+                 detalle=None, ip_origen=None):
+        self.evento = evento
+        self.solicitud_id = solicitud_id
+        self.user_id = user_id
+        self.fingerprint = fingerprint
+        self.detalle = detalle
+        self.ip_origen = ip_origen
+
 
 class SolicitudAprobada(db.Model):
     __tablename__ = 'solicitudes_aprobadas'
@@ -3923,7 +3986,18 @@ def perfil():
     unread_count, unread_notifs = get_unread_notifications(user_id)
     is_admin = session.get('is_admin', False)
 
-    return render_template('perfil.html', user=user, is_admin=is_admin, unread_count=unread_count, unread_notifs=unread_notifs)
+    # Solicitudes habilitadas para gestionar la llave SSH desde el Perfil.
+    solicitudes_ssh = []
+    if not is_admin:
+        solicitudes_ssh = Solicitud.query.filter(
+            Solicitud.id_usuario_solicitante == user_id,
+            Solicitud.estado.in_(ESTADOS_AUTORIZADOS_SSH),
+            Solicitud.acceso_nodos.is_(True),
+        ).order_by(Solicitud.id_solicitud.desc()).all()
+
+    return render_template('perfil.html', user=user, is_admin=is_admin,
+                           unread_count=unread_count, unread_notifs=unread_notifs,
+                           solicitudes_ssh=solicitudes_ssh)
 
 
 @app.route('/actualizar_perfil', methods=['POST'])
@@ -4742,9 +4816,8 @@ def logout():
 
 
 # ── Helpers de conexión SSH a ARANDU / slurmctld ─────────────────────
-# Por defecto el servidor NO conserva la clave privada después de entregarla
-# al usuario: se borra id_rsa y quedan solo id_rsa.pub + authorized_keys.
-ELIMINAR_PRIVADA_TRAS_ENTREGA = True
+# Política de llaves: la privada nunca se escribe en el clúster ni en la BD.
+# Se genera en memoria y se entrega una sola vez al navegador del investigador.
 
 
 def _ssh_config_arandu():
@@ -4809,281 +4882,579 @@ def _validar_usuario_unix(nombre):
     return nombre
 
 
-@app.route('/admin/regenerar-llaves/<int:id_solicitud>', methods=['POST'])
-def regenerar_llaves_investigador(id_solicitud):
-    """Regenera el par SSH del investigador conservando un backup del .ssh previo.
+# ═══════════════════════════════════════════════════════════════════════
+#   GESTIÓN DE LLAVES SSH (modelo híbrido, privada nunca en servidor)
+# ═══════════════════════════════════════════════════════════════════════
+# El estado histórico de la aplicación es ACEPTADA. Se acepta AUTORIZADA como
+# alias para no migrar todas las solicitudes existentes ni romper el dashboard.
+ESTADOS_AUTORIZADOS_SSH = ('ACEPTADA', 'AUTORIZADA')
+TIPOS_LLAVE_PUBLICA_PERMITIDOS = ('ssh-ed25519', 'ssh-rsa')
+EVENTOS_SSH = ('KEY_GENERATED', 'KEY_UPLOADED', 'KEY_REVOKED')
+MAX_LONGITUD_LLAVE_PUBLICA = 16384
 
-    La clave anterior deja de funcionar al instante. El backup permite al
-    administrador recuperar authorized_keys si el usuario nunca descargó su
-    clave privada.
-    """
-    user_id = session.get('user_id')
-    if not user_id:
-        return jsonify({'error': 'No autorizado'}), 401
 
-    solicitud = Solicitud.query.get_or_404(id_solicitud)
-
-    # Solo administradores o el propio solicitante pueden regenerar sus claves.
-    if not session.get('is_admin') and solicitud.id_usuario_solicitante != user_id:
-        return jsonify({'error': 'No autorizado'}), 403
-
-    if solicitud.estado != 'ACEPTADA' or not solicitud.acceso_nodos:
-        return jsonify({
-            'error': 'La solicitud debe estar ACEPTADA y con acceso a nodos.'
-        }), 400
-
-    nombre_investigador = solicitud.nombre_solicitante or (
-        solicitud.usuario.nombre_apellido if solicitud.usuario else ''
+def _solicitud_autorizada_para_ssh(solicitud):
+    """Solicitud vigente para acceso SSH (ACEPTADA/AUTORIZADA + acceso_nodos)."""
+    return bool(
+        solicitud
+        and solicitud.estado in ESTADOS_AUTORIZADOS_SSH
+        and solicitud.acceso_nodos
     )
 
-    # Se prefiere el usuario Unix ya registrado en el investigador; si todavía
-    # no existe, se deriva con la función canónica del proyecto.
-    investigador = None
-    if solicitud.id_usuario_solicitante:
+
+def _usuario_unix_de_solicitud(solicitud):
+    """Resuelve el usuario Unix canonico de la solicitud sin duplicar criterios."""
+    candidato = (solicitud.slurm_unix_user or '').strip()
+    if not candidato and solicitud.id_usuario_solicitante:
         investigador = Investigador.query.filter_by(
             id_usuario=solicitud.id_usuario_solicitante
         ).first()
-    if investigador is None and solicitud.correo_solicitante:
+        candidato = (investigador.unix_user if investigador else '').strip()
+    if not candidato and solicitud.correo_solicitante:
         investigador = _buscar_investigador_por_correo(solicitud.correo_solicitante)
+        candidato = (investigador.unix_user if investigador else '').strip()
+    if not candidato:
+        nombre = solicitud.nombre_solicitante or (
+            solicitud.usuario.nombre_apellido if solicitud.usuario else ''
+        )
+        candidato = unix_user_desde_nombre(nombre) or account_de_investigador(nombre)
+    return _validar_usuario_unix((candidato or '').strip())
 
-    usuario_unix = (
-        (investigador.unix_user if investigador else '')
-        or unix_user_desde_nombre(nombre_investigador)
-        or ''
-    ).strip()
 
-    # Validación defensiva antes de interpolar en comandos de shell.
-    if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', usuario_unix):
-        return jsonify({
-            'error': 'No se pudo determinar un usuario Unix válido para la solicitud.'
-        }), 400
+def _fecha_expiracion_ssh(solicitud):
+    """La vigencia de la llave queda ligada a la de la solicitud.
 
-    host, puerto, ssh_usuario, ssh_password = _ssh_config_arandu()
-    base = f'/home/{usuario_unix}'
-    ssh_dir = f'{base}/.ssh'
-    timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-    backup_dir = f'{ssh_dir}.bak.{timestamp}'
+    Si la solicitud no tiene fecha de finalizacion (BD de desarrollo), se aplica
+    un plazo conservador de 30 dias para no dejar llaves sin caducidad.
+    """
+    fin = solicitud.fecha_finalizacion_estimada
+    if fin:
+        return datetime.combine(fin, datetime.max.time())
+    return datetime.now() + timedelta(days=30)
 
-    cliente = None
+
+def _contexto_ssh(solicitud_id, solo_owner=False):
+    """Valida sesion, rol y estado de la solicitud para todas las rutas SSH.
+
+    Devuelve ``(ctx, None)`` o ``(None, respuesta_de_error)``.
+    """
+    user_id = session.get('user_id')
+    if not user_id:
+        return None, (jsonify({'error': 'No autorizado'}), 401)
+
+    es_admin = bool(session.get('is_admin'))
+    solicitud = db.session.get(Solicitud, solicitud_id)
+    if solicitud is None:
+        return None, (jsonify({'error': 'Solicitud no encontrada'}), 404)
+
+    if solo_owner and es_admin:
+        return None, (jsonify({
+            'error': 'Los administradores no generan ni descargan llaves privadas. '
+                     'Solo pueden auditar, revocar o registrar una llave pública.'
+        }), 403)
+    if not es_admin and solicitud.id_usuario_solicitante != user_id:
+        return None, (jsonify({'error': 'No autorizado sobre esta solicitud'}), 403)
+    if not _solicitud_autorizada_para_ssh(solicitud):
+        return None, (jsonify({
+            'error': 'La solicitud debe estar AUTORIZADA y con acceso a nodos.'
+        }), 400)
+
     try:
-        cliente = _ssh_conectar(host, puerto, ssh_usuario, ssh_password)
+        usuario_unix = _usuario_unix_de_solicitud(solicitud)
+    except ValueError as exc:
+        return None, (jsonify({'error': str(exc)}), 400)
 
-        # 1) Garantizar que el usuario Unix exista.
-        codigo, salida, error = _ssh_ejecutar(
-            f"id {usuario_unix} >/dev/null 2>&1 || "
-            f"useradd -m -s /bin/bash {usuario_unix}",
-            cliente
-        )
-        if codigo != 0:
-            raise RuntimeError(
-                f'No se pudo asegurar el usuario Unix {usuario_unix}: '
-                f'{(error or salida).strip()}'
-            )
+    host, puerto, _ssh_usuario, _ssh_password = _ssh_config_arandu()
+    return {
+        'user_id': user_id,
+        'es_admin': es_admin,
+        'solicitud': solicitud,
+        'usuario_unix': usuario_unix,
+        'host': host,
+        'port': puerto,
+    }, None
 
-        # 2) Backup del .ssh actual antes de borrarlo. Si ya existe un backup
-        # con el mismo timestamp se aborta para no perder el anterior.
-        comando_backup = (
-            f"if [ -d {ssh_dir} ]; then "
-            f"if [ -e {backup_dir} ]; then echo 'BACKUP_EXISTS'; exit 3; fi; "
-            f"cp -a {ssh_dir} {backup_dir} && rm -rf {ssh_dir} "
-            f"&& echo 'BACKUP_OK'; "
-            f"else echo 'SIN_SSH'; fi"
-        )
-        codigo, salida, error = _ssh_ejecutar(comando_backup, cliente)
-        if codigo != 0:
-            raise RuntimeError(
-                f'No se pudo respaldar {ssh_dir}: '
-                f'{(error or salida).strip() or "backup existente"}'
-            )
-        backup_real = backup_dir if 'BACKUP_OK' in salida else ''
 
-        # 3) Recrear .ssh con permisos correctos.
-        codigo, salida, error = _ssh_ejecutar(
-            f"mkdir -p {ssh_dir} && "
-            f"chown {usuario_unix}:{usuario_unix} {ssh_dir} && "
-            f"chmod 700 {ssh_dir}",
-            cliente
-        )
-        if codigo != 0:
-            raise RuntimeError(
-                f'No se pudo preparar {ssh_dir}: {(error or salida).strip()}'
-            )
+def _claves_activas(solicitud_id=None):
+    ahora = datetime.now()
+    consulta = ClaveSSH.query.filter(
+        ClaveSSH.status == 'ACTIVE',
+        db.or_(ClaveSSH.expires_at.is_(None), ClaveSSH.expires_at > ahora)
+    )
+    if solicitud_id is not None:
+        consulta = consulta.filter(ClaveSSH.solicitud_id == solicitud_id)
+    return consulta.order_by(ClaveSSH.created_at.desc()).all()
 
-        # 4) Nuevo par RSA 4096 (sin passphrase, como el flujo original).
-        codigo, salida, error = _ssh_ejecutar(
-            f"su - {usuario_unix} -c \"ssh-keygen -t rsa -b 4096 "
-            f"-f {ssh_dir}/id_rsa -N '' -q\"",
-            cliente
-        )
-        if codigo != 0:
-            raise RuntimeError(
-                f'No se pudo generar el par de claves: {(error or salida).strip()}'
-            )
 
-        # 5) authorized_keys con la nueva pública y permisos finales.
-        codigo, salida, error = _ssh_ejecutar(
-            f"cp {ssh_dir}/id_rsa.pub {ssh_dir}/authorized_keys && "
-            f"chown -R {usuario_unix}:{usuario_unix} {ssh_dir} && "
-            f"chmod 700 {ssh_dir} && "
-            f"chmod 600 {ssh_dir}/id_rsa {ssh_dir}/authorized_keys && "
-            f"chmod 644 {ssh_dir}/id_rsa.pub",
-            cliente
-        )
-        if codigo != 0:
-            raise RuntimeError(
-                f'No se pudieron ajustar los permisos de {ssh_dir}: '
-                f'{(error or salida).strip()}'
-            )
-
-        # 6) Leer la privada ANTES de eliminarla del servidor.
-        codigo, llave_privada, error = _ssh_ejecutar(
-            f"cat {ssh_dir}/id_rsa", cliente
-        )
-        if codigo != 0 or not llave_privada.strip():
-            raise RuntimeError(
-                'No se pudo leer la llave privada regenerada.'
-            )
-
-        # 7) El servidor no conserva claves privadas: solo la entregamos.
-        if ELIMINAR_PRIVADA_TRAS_ENTREGA:
-            _ssh_ejecutar(f"rm -f {ssh_dir}/id_rsa", cliente)
-
-        cliente.close()
-        cliente = None
-
-        # 8) Historial de la operación. Un fallo aquí no invalida las claves.
+def _claves_activas_del_usuario_unix(usuario_unix, excluir_solicitud=None):
+    """Llaves activas de otras solicitudes que comparten el mismo Unix user."""
+    resultado = []
+    for clave in _claves_activas():
+        if excluir_solicitud and clave.solicitud_id == excluir_solicitud.id_solicitud:
+            continue
+        solicitud = db.session.get(Solicitud, clave.solicitud_id)
+        if solicitud is None:
+            continue
         try:
-            registrar_historial(
-                id_solicitud=solicitud.id_solicitud,
-                estado_anterior=solicitud.estado,
-                estado_nuevo=solicitud.estado,
-                id_usuario=user_id,
-                observacion=f'Claves SSH regeneradas para {usuario_unix}'
-            )
-            db.session.commit()
-        except Exception as e:
-            db.session.rollback()
-            registrar_error(
-                e,
-                contexto=f'regenerar_llaves: historial solicitud {id_solicitud}'
-            )
+            if _usuario_unix_de_solicitud(solicitud) == usuario_unix:
+                resultado.append(clave)
+        except ValueError:
+            continue
+    return resultado
 
-        return jsonify({
-            'success': True,
-            'usuario': usuario_unix,
-            'llave_privada': llave_privada,
-            'backup_dir': backup_real,
-            'host_usado': host,
-            'puerto_usado': puerto,
-            'privada_eliminada_del_servidor': ELIMINAR_PRIVADA_TRAS_ENTREGA,
-            'mensaje': f'Claves SSH regeneradas para {usuario_unix}.'
-        })
 
-    except paramiko.AuthenticationException:
-        return jsonify({
-            'error': f'Fallo de autenticación con ARANDU ({host}:{puerto}). '
-                     'Verificá usuario/password.'
-        }), 401
-    except Exception as e:
-        registrar_error(
-            e,
-            contexto=f'regenerar_llaves: solicitud {id_solicitud}'
+def _clave_activa(solicitud_id):
+    claves = _claves_activas(solicitud_id)
+    return claves[0] if claves else None
+
+
+def _serializar_clave(clave):
+    if clave is None:
+        return None
+    ahora = datetime.now()
+    vencida = bool(clave.expires_at and clave.expires_at <= ahora)
+    return {
+        'id': clave.id,
+        'fingerprint': clave.fingerprint,
+        'public_key': clave.public_key,
+        'status': 'EXPIRED' if vencida else clave.status,
+        'created_at': clave.created_at.isoformat() if clave.created_at else None,
+        'expires_at': clave.expires_at.isoformat() if clave.expires_at else None,
+        'vigente': not vencida and clave.status == 'ACTIVE',
+    }
+
+
+def _blob_desde_linea_publica(linea):
+    """Extrae el blob SSH (base64) de una línea pública normalizada."""
+    partes = ' '.join((linea or '').strip().split()).split(' ')
+    if len(partes) < 2 or partes[0] not in TIPOS_LLAVE_PUBLICA_PERMITIDOS:
+        raise ValueError(
+            'Formato inválido: se espera ssh-ed25519 AAAA... o ssh-rsa AAAA...'
         )
-        return jsonify({
-            'error': f'Error al regenerar llaves en ARANDU ({host}:{puerto}): {e}'
-        }), 500
+    try:
+        return base64.b64decode(partes[1], validate=True)
+    except Exception:
+        raise ValueError('La parte base64 de la llave pública no es válida')
+
+
+def _fingerprint_desde_linea(linea):
+    """Huella SHA256 en formato OpenSSH (SHA256:base64sinpadding)."""
+    blob = _blob_desde_linea_publica(linea)
+    return 'SHA256:' + base64.b64encode(
+        hashlib.sha256(blob).digest()
+    ).decode('ascii').rstrip('=')
+
+
+def _validar_llave_publica(texto):
+    """Valida y normaliza una llave pública pegada por el usuario o el admin."""
+    if not isinstance(texto, str):
+        raise ValueError('La llave pública debe ser texto')
+    if len(texto) > MAX_LONGITUD_LLAVE_PUBLICA:
+        raise ValueError('La llave pública es demasiado larga')
+    if '\n' in texto or '\r' in texto or any(ord(c) < 32 for c in texto):
+        raise ValueError('La llave pública debe ocupar una sola línea')
+    linea = ' '.join(texto.strip().split())
+    partes = linea.split(' ')
+    if len(partes) < 2 or partes[0] not in TIPOS_LLAVE_PUBLICA_PERMITIDOS:
+        raise ValueError(
+            'Formato inválido: se espera ssh-ed25519 AAAA... o ssh-rsa AAAA...'
+        )
+    _blob_desde_linea_publica(linea)
+
+    from cryptography.hazmat.primitives.serialization import load_ssh_public_key
+    try:
+        load_ssh_public_key(f'{partes[0]} {partes[1]}'.encode('ascii'))
+    except Exception:
+        raise ValueError('La llave pública no es una llave SSH válida')
+
+    comentario = ' '.join(partes[2:])[:200]
+    canonica = f'{partes[0]} {partes[1]}'
+    if comentario:
+        canonica += f' {comentario}'
+    return canonica, _fingerprint_desde_linea(canonica)
+
+
+def _generar_par_ed25519():
+    """Genera el par en memoria. La privada jamás se escribe en disco."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    privada = Ed25519PrivateKey.generate()
+    privada_pem = privada.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.OpenSSH,
+        serialization.NoEncryption(),
+    ).decode('ascii')
+    publica = privada.public_key().public_bytes(
+        serialization.Encoding.OpenSSH,
+        serialization.PublicFormat.OpenSSH,
+    ).decode('ascii')
+    return privada_pem, publica, _fingerprint_desde_linea(publica)
+
+
+def _ruta_ssh_de(usuario_unix):
+    _validar_usuario_unix(usuario_unix)
+    return f'/home/{usuario_unix}/.ssh'
+
+
+def _preparar_cuenta_unix(usuario_unix):
+    """Garantiza usuario, directorio .ssh y ausencia de privadas legacy."""
+    host, puerto, usuario_admin, password_admin = _ssh_config_arandu()
+    if not usuario_admin or not password_admin:
+        raise RuntimeError('ARANDU no está configurado (faltan usuario/password)')
+    ssh_dir = _ruta_ssh_de(usuario_unix)
+    cliente = _ssh_conectar(host, puerto, usuario_admin, password_admin)
+    try:
+        comandos = (
+            f'id {usuario_unix} >/dev/null 2>&1 || '
+            f'useradd -m -s /bin/bash {usuario_unix}',
+            f'mkdir -p {ssh_dir}',
+            f'chown -R {usuario_unix}:{usuario_unix} {ssh_dir}',
+            f'chmod 700 {ssh_dir}',
+            # Los flujos antiguos dejaban id_rsa en el servidor. Política actual:
+            # ninguna clave privada permanece en el clúster.
+            f'rm -f {ssh_dir}/id_rsa {ssh_dir}/id_ed25519',
+        )
+        for comando in comandos:  # nosec B601 # usuario_unix validado por _ruta_ssh_de
+            _ssh_ejecutar(comando, cliente)
     finally:
-        if cliente is not None:
-            try:
-                cliente.close()
-            except Exception:
-                pass
+        cliente.close()
+    return host, puerto
 
 
+def _leer_authorized_keys(usuario_unix):
+    """Devuelve las líneas actuales de authorized_keys (sin tocar nada)."""
+    host, puerto, usuario_admin, password_admin = _ssh_config_arandu()
+    ssh_dir = _ruta_ssh_de(usuario_unix)
+    cliente = _ssh_conectar(host, puerto, usuario_admin, password_admin)
+    try:
+        codigo, salida, error = _ssh_ejecutar(
+            f'cat {ssh_dir}/authorized_keys 2>/dev/null || true', cliente  # nosec B601
+        )
+        if codigo != 0:
+            raise RuntimeError(f'No se pudo leer authorized_keys: {error.strip()}')
+        return [linea.strip() for linea in salida.splitlines() if linea.strip()]
+    finally:
+        cliente.close()
+
+
+def _escribir_authorized_keys(usuario_unix, lineas):
+    """Reemplaza authorized_keys por las líneas dadas, sin shells interpolados."""
+    host, puerto, usuario_admin, password_admin = _ssh_config_arandu()
+    ssh_dir = _ruta_ssh_de(usuario_unix)
+    contenido = '\n'.join(lineas)
+    if contenido:
+        contenido += '\n'
+    cliente = _ssh_conectar(host, puerto, usuario_admin, password_admin)
+    try:
+        # La ruta está construida solo con usuario_unix validado; el contenido se
+        # envía por stdin, así que un comentario malicioso nunca llega al shell.
+        stdin, stdout, stderr = cliente.exec_command(
+            f'cat > {ssh_dir}/authorized_keys'  # nosec B601
+        )
+        stdin.write(contenido.encode('utf-8'))
+        stdin.channel.shutdown_write()
+        if stdout.channel.recv_exit_status() != 0:
+            raise RuntimeError(
+                f'No se pudo escribir authorized_keys: '
+                f'{stderr.read().decode("utf-8", errors="replace").strip()}'
+            )
+        _ssh_ejecutar(
+            f'chown {usuario_unix}:{usuario_unix} {ssh_dir}/authorized_keys && '
+            f'chmod 600 {ssh_dir}/authorized_keys',  # nosec B601
+            cliente
+        )
+    finally:
+        cliente.close()
+
+
+def _lineas_autorizadas(usuario_unix, solicitud, public_key=None):
+    """Estado estricto de authorized_keys para el usuario Unix.
+
+    Solo se conservan llaves activas registradas en BD de OTRAS solicitudes del
+    mismo usuario Unix y, si aplica, la nueva llave. Así se invalidan también
+    llaves legacy (RSA) que nunca fueron registradas en la tabla claves_ssh.
+    """
+    conservadas = _claves_activas_del_usuario_unix(
+        usuario_unix, excluir_solicitud=solicitud
+    )
+    finales = []
+    vistos = set()
+    for clave in conservadas:
+        if clave.public_key and clave.public_key not in vistos:
+            finales.append(clave.public_key)
+            vistos.add(clave.public_key)
+    if public_key and public_key not in vistos:
+        finales.append(public_key)
+    return finales
+
+
+def _sincronizar_clave(solicitud, usuario_unix, public_key, claves_a_revocar=()):
+    """Aplica el estado deseado de authorized_keys en el nodo asignado."""
+    _preparar_cuenta_unix(usuario_unix)
+    finales = _lineas_autorizadas(usuario_unix, solicitud, public_key)
+    _escribir_authorized_keys(usuario_unix, finales)
+    host, puerto, _, _ = _ssh_config_arandu()
+    return host, puerto
+
+
+def _revocar_clave_en_cluster(usuario_unix, claves, solicitud=None):
+    """Elimina TODAS las llaves de la solicitud (incluidas las legacy)."""
+    if not claves:
+        return
+    if solicitud is None:
+        solicitud = db.session.get(Solicitud, claves[0].solicitud_id)
+    _preparar_cuenta_unix(usuario_unix)
+    finales = _lineas_autorizadas(usuario_unix, solicitud)
+    _escribir_authorized_keys(usuario_unix, finales)
+
+
+def _registrar_evento_ssh(evento, solicitud, user_id, fingerprint=None,
+                          detalle=None):
+    """Auditoría en BD + log estructurado + historial de la solicitud."""
+    if evento not in EVENTOS_SSH:
+        raise ValueError(f'Evento SSH desconocido: {evento}')
+    ip = request.remote_addr if has_request_context() else None
+    db.session.add(AuditoriaSSH(
+        evento=evento,
+        solicitud_id=solicitud.id_solicitud,
+        user_id=user_id,
+        fingerprint=fingerprint,
+        detalle=detalle,
+        ip_origen=ip,
+    ))
+    app.logger.info('SSH_AUDIT %s', json.dumps({
+        'evento': evento,
+        'solicitud_id': solicitud.id_solicitud,
+        'user_id': user_id,
+        'fingerprint': fingerprint,
+        'detalle': detalle,
+        'ip': ip,
+    }, ensure_ascii=False, default=str))
+    registrar_historial(
+        id_solicitud=solicitud.id_solicitud,
+        estado_anterior=solicitud.estado,
+        estado_nuevo=solicitud.estado,
+        id_usuario=user_id,
+        observacion=f'[SSH][{evento}] {detalle or ""} fp={fingerprint or "-"}'.strip(),
+    )
+
+
+@app.route('/api/ssh/keys/<int:id_solicitud>', methods=['GET'])
+def api_ssh_estado(id_solicitud):
+    """Estado de la llave + auditoría (USUARIO dueño o ADMIN)."""
+    ctx, error = _contexto_ssh(id_solicitud)
+    if error:
+        return error
+    solicitud = ctx['solicitud']
+    eventos = AuditoriaSSH.query.filter_by(
+        solicitud_id=solicitud.id_solicitud
+    ).order_by(AuditoriaSSH.fecha.desc()).limit(20).all()
+    ultima = ClaveSSH.query.filter_by(
+        solicitud_id=solicitud.id_solicitud
+    ).order_by(ClaveSSH.created_at.desc(), ClaveSSH.id.desc()).first()
+    return jsonify({
+        'success': True,
+        'es_admin': ctx['es_admin'],
+        'puede_generar': not ctx['es_admin'],
+        'solicitud': {
+            'id': solicitud.id_solicitud,
+            'proyecto': solicitud.nombre_proyecto,
+            'estado': solicitud.estado,
+        },
+        'usuario': ctx['usuario_unix'],
+        'host': ctx['host'],
+        'port': ctx['port'],
+        'clave': _serializar_clave(_clave_activa(solicitud.id_solicitud)),
+        'ultima_clave': _serializar_clave(ultima),
+        'eventos': [{
+            'evento': e.evento,
+            'fecha': e.fecha.isoformat() if e.fecha else None,
+            'fingerprint': e.fingerprint,
+            'detalle': e.detalle,
+        } for e in eventos],
+    })
+
+
+@app.route('/api/ssh/keys/generate/<int:id_solicitud>', methods=['POST'])
+def api_ssh_generar(id_solicitud):
+    """Genera ed25519 en memoria; entrega la privada SOLO en esta respuesta.
+
+    RBAC: únicamente el USUARIO dueño de la solicitud. Un ADMIN recibe 403.
+    """
+    ctx, error = _contexto_ssh(id_solicitud, solo_owner=True)
+    if error:
+        return error
+
+    solicitud = ctx['solicitud']
+    usuario_unix = ctx['usuario_unix']
+    clave_creada = None
+    publica_sync = None
+    anteriores = []
+    try:
+        anteriores = _claves_activas(solicitud.id_solicitud)
+        if anteriores:
+            _revocar_clave_en_cluster(usuario_unix, anteriores, solicitud)
+
+        privada, publica, huella = _generar_par_ed25519()
+        publica = f'{publica} fnclust-{usuario_unix}-{solicitud.id_solicitud}'
+        huella = _fingerprint_desde_linea(publica)
+        publica_sync = publica
+
+        host, puerto = _sincronizar_clave(
+            solicitud, usuario_unix, publica, claves_a_revocar=anteriores
+        )
+
+        for anterior in anteriores:
+            anterior.status = 'REVOKED'
+            _registrar_evento_ssh(
+                'KEY_REVOKED', solicitud, ctx['user_id'], anterior.fingerprint,
+                'Revocada al regenerar el par de llaves'
+            )
+
+        clave_creada = ClaveSSH(
+            user_id=ctx['user_id'],
+            solicitud_id=solicitud.id_solicitud,
+            public_key=publica,
+            fingerprint=huella,
+            expires_at=_fecha_expiracion_ssh(solicitud),
+        )
+        db.session.add(clave_creada)
+        _registrar_evento_ssh(
+            'KEY_GENERATED', solicitud, ctx['user_id'], huella,
+            'Par ed25519 generado en memoria; privada entregada una sola vez'
+        )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        registrar_error(exc, contexto=f'api_ssh_generar: solicitud {id_solicitud}')
+        # Mejor esfuerzo: dejar el clúster como estaba si falló la BD.
+        try:
+            if publica_sync:
+                _sincronizar_clave(
+                    solicitud,
+                    usuario_unix,
+                    anteriores[0].public_key if anteriores else None,
+                    claves_a_revocar=[],
+                )
+        except Exception:
+            pass
+        return jsonify({'error': f'No se pudo generar la llave SSH: {exc}'}), 500
+
+    nombre_archivo = f'id_ed25519_{usuario_unix}'
+    return jsonify({
+        'success': True,
+        'usuario': usuario_unix,
+        'host': host,
+        'port': puerto,
+        'fingerprint': huella,
+        'filename': nombre_archivo,
+        'private_key': privada,
+        'clave': _serializar_clave(clave_creada),
+        'chmod_command': f'chmod 600 {nombre_archivo}',
+        'ssh_command': (
+            f'ssh -i {nombre_archivo} {usuario_unix}@{host} -p {puerto}'
+        ),
+        'advertencia': 'Esta llave privada no se volverá a mostrar ni a descargar.',
+    })
+
+
+@app.route('/api/ssh/keys/upload/<int:id_solicitud>', methods=['POST'])
+def api_ssh_cargar(id_solicitud):
+    """Registra una pública propia (USUARIO dueño o ADMIN en soporte)."""
+    ctx, error = _contexto_ssh(id_solicitud)
+    if error:
+        return error
+
+    datos = request.get_json(silent=True) or {}
+    try:
+        publica, huella = _validar_llave_publica(datos.get('public_key'))
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    solicitud = ctx['solicitud']
+    usuario_unix = ctx['usuario_unix']
+    try:
+        anteriores = _claves_activas(solicitud.id_solicitud)
+        host, puerto = _sincronizar_clave(
+            solicitud, usuario_unix, publica, claves_a_revocar=anteriores
+        )
+        for anterior in anteriores:
+            anterior.status = 'REVOKED'
+            _registrar_evento_ssh(
+                'KEY_REVOKED', solicitud, ctx['user_id'], anterior.fingerprint,
+                'Revocada al registrar una llave pública propia'
+            )
+        clave = ClaveSSH(
+            user_id=ctx['user_id'],
+            solicitud_id=solicitud.id_solicitud,
+            public_key=publica,
+            fingerprint=huella,
+            expires_at=_fecha_expiracion_ssh(solicitud),
+        )
+        db.session.add(clave)
+        _registrar_evento_ssh(
+            'KEY_UPLOADED', solicitud, ctx['user_id'], huella,
+            'Llave pública registrada manualmente'
+        )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        registrar_error(exc, contexto=f'api_ssh_cargar: solicitud {id_solicitud}')
+        return jsonify({'error': f'No se pudo registrar la llave pública: {exc}'}), 500
+
+    return jsonify({
+        'success': True,
+        'clave': _serializar_clave(clave),
+        'usuario': usuario_unix,
+        'host': host,
+        'port': puerto,
+    })
+
+
+@app.route('/api/ssh/keys/revoke/<int:id_solicitud>', methods=['POST'])
+def api_ssh_revocar(id_solicitud):
+    """Revoca el acceso SSH (ADMIN o USUARIO dueño). Nunca devuelve privadas."""
+    ctx, error = _contexto_ssh(id_solicitud)
+    if error:
+        return error
+
+    solicitud = ctx['solicitud']
+    activas = _claves_activas(solicitud.id_solicitud)
+    if not activas:
+        return jsonify({'error': 'La solicitud no tiene una llave activa.'}), 404
+
+    try:
+        _revocar_clave_en_cluster(ctx['usuario_unix'], activas, solicitud)
+        for clave in activas:
+            clave.status = 'REVOKED'
+            _registrar_evento_ssh(
+                'KEY_REVOKED', solicitud, ctx['user_id'], clave.fingerprint,
+                'Acceso SSH revocado desde el panel de control'
+            )
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        registrar_error(exc, contexto=f'api_ssh_revocar: solicitud {id_solicitud}')
+        return jsonify({'error': f'No se pudo revocar la llave SSH: {exc}'}), 500
+
+    return jsonify({
+        'success': True,
+        'mensaje': 'Acceso SSH revocado. La llave anterior dejó de funcionar.',
+        'revocadas': len(activas),
+    })
+
+
+# Rutas históricas: se conservan como alias para clientes con caché antigua.
+# El bloqueo a administradores se aplica en _contexto_ssh(solo_owner=True).
 @app.route('/admin/generar-llaves/<int:id_solicitud>', methods=['POST'])
 def generar_llaves_investigador(id_solicitud):
-    if 'user_id' not in session or not session.get('is_admin'):
-        return jsonify({'error': 'No autorizado'}), 401
+    return api_ssh_generar(id_solicitud)
 
-    solicitud = Solicitud.query.get_or_404(id_solicitud)
 
-    if solicitud.estado != 'ACEPTADA' or not solicitud.acceso_nodos:
-        return jsonify({'error': 'La solicitud debe estar ACEPTADA y con acceso a nodos.'}), 400
-
-    nombre_investigador = solicitud.nombre_solicitante or solicitud.usuario.nombre_apellido
-    usuario_unix = account_de_investigador(nombre_investigador)
-
-    # Validar antes de cualquier efecto (incluida la conexión SSH).
-    try:
-        _validar_usuario_unix(usuario_unix)
-    except ValueError as e:
-        registrar_error(
-            e,
-            contexto=f'generar_llaves: usuario_unix inválido (solicitud {id_solicitud})'
-        )
-        return jsonify({'error': 'Nombre de usuario Unix inválido para generar llaves.'}), 400
-
-    arandu_host, arandu_port, arandu_user, arandu_password = _ssh_config_arandu()
-    if not arandu_user or not arandu_password:
-        return jsonify({'error': 'ARANDU no está configurado (faltan ARANDU_USER/ARANDU_PASSWORD).'}), 503
-
-    print(f"[ARANDU] Generando llaves para {usuario_unix} en {arandu_host}:{arandu_port}...")
-
-    try:
-        ssh = _ssh_conectar(arandu_host, arandu_port, arandu_user, arandu_password)
-
-        # Revalidación defensiva (idempotente) antes de cada construcción de
-        # comando: usuario_unix nunca se interpola sin pasar por el validador.
-        _validar_usuario_unix(usuario_unix)
-        comandos = [
-            f"id {usuario_unix} 2>/dev/null || useradd -m -s /bin/bash {usuario_unix}",
-            f"mkdir -p /home/{usuario_unix}/.ssh",
-            f"chown -R {usuario_unix}:{usuario_unix} /home/{usuario_unix}/.ssh",
-            f"chmod 700 /home/{usuario_unix}/.ssh",
-        ]
-        for cmd in comandos:
-            stdin, stdout, stderr = ssh.exec_command(cmd)  # nosec B601 # comando fijo; usuario_unix validado
-            stdout.channel.recv_exit_status()
-
-        _validar_usuario_unix(usuario_unix)
-        cmd_keygen = f"su - {usuario_unix} -c \"ssh-keygen -t rsa -b 4096 -f /home/{usuario_unix}/.ssh/id_rsa -N '' -q\""
-        stdin, stdout, stderr = ssh.exec_command(cmd_keygen)  # nosec B601 # usuario_unix validado
-        error_keygen = stderr.read().decode()
-        if "already exists" not in error_keygen and error_keygen.strip():
-            raise Exception(f"Error al generar llaves: {error_keygen}")
-
-        _validar_usuario_unix(usuario_unix)
-        ssh.exec_command(  # nosec B601 # usuario_unix validado
-            f"sh -c 'cat /home/{usuario_unix}/.ssh/id_rsa.pub >> /home/{usuario_unix}/.ssh/authorized_keys'"
-        )
-        _validar_usuario_unix(usuario_unix)
-        ssh.exec_command(f"chown -R {usuario_unix}:{usuario_unix} /home/{usuario_unix}/.ssh")  # nosec B601 # usuario_unix validado
-        _validar_usuario_unix(usuario_unix)
-        ssh.exec_command(f"chmod 600 /home/{usuario_unix}/.ssh/authorized_keys")  # nosec B601 # usuario_unix validado
-
-        _validar_usuario_unix(usuario_unix)
-        stdin, stdout, stderr = ssh.exec_command(f"cat /home/{usuario_unix}/.ssh/id_rsa")  # nosec B601 # usuario_unix validado
-        llave_privada = stdout.read().decode()
-        ssh.close()
-
-        if not llave_privada:
-            return jsonify({'error': 'No se pudo leer la llave privada generada'}), 500
-
-        return jsonify({
-            'success': True,
-            'usuario': usuario_unix,
-            'llave_privada': llave_privada,
-            'host_usado': arandu_host,
-            'puerto_usado': arandu_port,
-            'modo': 'real_hibrido',
-            'mensaje': f'Llaves generadas para {usuario_unix}. Conéctate con: ssh -i id_rsa {usuario_unix}@{arandu_host} -p {arandu_port}'
-        })
-
-    except paramiko.AuthenticationException:
-        return jsonify({'error': f'Fallo de autenticación con ARANDU ({arandu_host}:{arandu_port}). Verificá usuario/password.'}), 401
-    except Exception as e:
-        registrar_error(e, contexto=f'generar_llaves: solicitud {id_solicitud}')
-        return jsonify({'error': 'No se pudo conectar con ARANDU. Revisá la configuración del servidor.'}), 500
+@app.route('/admin/regenerar-llaves/<int:id_solicitud>', methods=['POST'])
+def regenerar_llaves_investigador(id_solicitud):
+    return api_ssh_generar(id_solicitud)
 
 
 # ── Terminal WebSocket Handlers ──────────────────────────────────────
@@ -5345,6 +5716,15 @@ def run_migrations():
                     "CREATE UNIQUE INDEX IF NOT EXISTS "
                     "ix_proyectos_slurm_account ON proyectos (slurm_account)"
                 ))
+                # Índices de llaves SSH (las tablas las crea db.create_all()).
+                db.session.execute(db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_claves_ssh_solicitud_status "
+                    "ON claves_ssh (solicitud_id, status)"
+                ))
+                db.session.execute(db.text(
+                    "CREATE INDEX IF NOT EXISTS ix_auditoria_ssh_fecha "
+                    "ON auditoria_ssh (fecha DESC)"
+                ))
                 db.session.commit()
                 return
 
@@ -5510,6 +5890,46 @@ def run_migrations():
             db.session.execute(db.text(
                 "CREATE INDEX IF NOT EXISTS ix_slurm_snapshots_timestamp "
                 "ON slurm_snapshots (timestamp DESC)"
+            ))
+
+            # ── Llaves SSH: tablas e índices idempotentes ───────────────
+            # No existe columna de llave privada, deliberadamente.
+            db.session.execute(db.text("""
+                CREATE TABLE IF NOT EXISTS claves_ssh (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    solicitud_id INTEGER NOT NULL,
+                    public_key TEXT NOT NULL,
+                    fingerprint VARCHAR(128) NOT NULL,
+                    status VARCHAR(10) NOT NULL DEFAULT 'ACTIVE',
+                    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TIMESTAMP WITHOUT TIME ZONE,
+                    CONSTRAINT ck_claves_ssh_status CHECK (status IN ('ACTIVE', 'REVOKED'))
+                )
+            """))
+            db.session.execute(db.text("""
+                CREATE TABLE IF NOT EXISTS auditoria_ssh (
+                    id SERIAL PRIMARY KEY,
+                    fecha TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    evento VARCHAR(30) NOT NULL,
+                    user_id INTEGER,
+                    solicitud_id INTEGER NOT NULL,
+                    fingerprint VARCHAR(128),
+                    detalle TEXT,
+                    ip_origen VARCHAR(64)
+                )
+            """))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_claves_ssh_solicitud_status "
+                "ON claves_ssh (solicitud_id, status)"
+            ))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_auditoria_ssh_fecha "
+                "ON auditoria_ssh (fecha DESC)"
+            ))
+            db.session.execute(db.text(
+                "CREATE INDEX IF NOT EXISTS ix_auditoria_ssh_solicitud "
+                "ON auditoria_ssh (solicitud_id)"
             ))
 
             db.session.commit()

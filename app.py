@@ -5564,7 +5564,6 @@ def admin_open_code():
         unread_notifs=unread_notifs
     )
 
-
 @app.route('/api/submit-job', methods=['POST'])
 def submit_job():
     if 'user_id' not in session or not session.get('is_admin'):
@@ -5656,8 +5655,9 @@ def submit_job():
 
         os.chmod(tmp_path, 0o644)
 
+        # CAMBIO APLICADO: se ha eliminado '/usr/bin/sudo', '-n', de la lista
         result = subprocess.run(
-            ['/usr/bin/sudo', '-n', '/usr/bin/docker', 'exec', '-i', 'slurmctld', '/usr/bin/sbatch', '--parsable'],
+            ['/usr/bin/docker', 'exec', '-i', '-u', 'fnoguera', 'slurmctld', '/usr/bin/sbatch', '--parsable'],
             input=full_script,
             capture_output=True, text=True, timeout=30
         )
@@ -5692,8 +5692,7 @@ def submit_job():
     except Exception as e:
         registrar_error(e, contexto='ejecutar_sbatch: error interno al enviar el job')
         return jsonify({'error': 'Error interno al enviar el job.'}), 500
-
-
+        
 if __name__ == '__main__':
     host = os.environ.get('HOST', '127.0.0.1')
     port = int(os.environ.get('PORT') or 5000)

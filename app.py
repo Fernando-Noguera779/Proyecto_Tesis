@@ -5737,7 +5737,7 @@ def ws_terminal_start(data):
                 'docker',
             )
             os.execve(docker_bin,
-                      [docker_bin, 'exec', '-it', 'slurmctld', 'bash'],
+                      [docker_bin, 'exec', '-i', 'slurmctld', 'bash'],
                       os.environ)  # nosec B606 # docker_bin de allowlist de rutas del sistema; argv fijo; ejecucion en hijo post-fork; WS solo admin
 
         os.close(sfd)

@@ -1,0 +1,425 @@
+{% set ssh_admin = is_admin|default(false) %}
+<!-- Modal compartido: USUARIO = gestión de llave | ADMIN = auditoría y control -->
+<div class="modal fade" id="modalSSHKeys" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content glass-card border-0 premium">
+            <div class="modal-premium-header d-flex justify-content-between align-items-center">
+                <div>
+                    <p class="modal-section-label mb-0" style="color:#f59e0b">Acceso Seguro</p>
+                    <h5 class="fw-bold mb-0">
+                        <i class="fas fa-key me-2" style="color:#f59e0b"></i>
+                        {% if ssh_admin %}Auditoría y Control de Acceso SSH{% else %}Gestión de Llave SSH{% endif %}
+                    </h5>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+
+            <div class="modal-body p-4">
+                <div id="sshMensaje" class="alert d-none" role="alert" aria-live="polite"></div>
+
+                {% if not ssh_admin and solicitudes_ssh is defined and solicitudes_ssh %}
+                <div class="mb-3">
+                    <label for="sshSolicitudSelect" class="form-label x-small text-muted mb-1">Proyecto autorizado</label>
+                    <select id="sshSolicitudSelect" class="form-select form-control-premium"
+                            onchange="sshCargarEstado(this.value)">
+                        {% for s in solicitudes_ssh %}
+                        <option value="{{ s.id_solicitud }}">#{{ s.id_solicitud }} — {{ s.nombre_proyecto }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                {% endif %}
+
+                <div class="row g-3 mb-3">
+                    <div class="col-md-6">
+                        <p class="x-small text-muted mb-1">Proyecto / Solicitud</p>
+                        <p class="fw-bold mb-0" id="sshProyecto">—</p>
+                    </div>
+                    <div class="col-md-6">
+                        <p class="x-small text-muted mb-1">Estado de la llave</p>
+                        <p class="fw-bold mb-0" id="sshEstado">—</p>
+                    </div>
+                    <div class="col-md-6">
+                        <p class="x-small text-muted mb-1">Usuario Unix / Servidor</p>
+                        <p class="fw-bold mb-0" id="sshUser">—</p>
+                        <p class="x-small text-muted mb-0" id="sshHost">—</p>
+                    </div>
+                    <div class="col-md-6">
+                        <p class="x-small text-muted mb-1">Huella SHA256</p>
+                        <p class="fw-bold mb-0" id="sshFingerprint" style="font-family:monospace;font-size:11px;word-break:break-all">—</p>
+                    </div>
+                    <div class="col-md-6">
+                        <p class="x-small text-muted mb-1">Creada</p>
+                        <p class="fw-bold mb-0" id="sshCreated">—</p>
+                    </div>
+                    <div class="col-md-6">
+                        <p class="x-small text-muted mb-1">Vigencia (según solicitud)</p>
+                        <p class="fw-bold mb-0" id="sshExpires">—</p>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label for="sshPublicKeyActual" class="form-label x-small text-muted mb-1">Llave pública registrada</label>
+                    <textarea id="sshPublicKeyActual" class="form-control form-control-premium" rows="2" readonly
+                              style="font-family:monospace;font-size:11px;background:rgba(0,0,0,0.2);color:#10b981;"></textarea>
+                </div>
+
+                {% if ssh_admin %}
+                <!-- ── Panel ADMIN: solo pública, auditoría y revocación ── -->
+                <div class="alert alert-info small mb-3">
+                    <i class="fas fa-shield-alt me-2"></i>
+                    Perfil <strong>ADMIN</strong>: no se generan ni descargan llaves privadas de investigadores.
+                    Solo se audita, se revoca o se registra una pública en casos excepcionales de soporte.
+                </div>
+
+                <div class="p-3 rounded-3 mb-3" style="background:rgba(0,0,0,0.15);border:1px solid rgba(255,255,255,0.05);">
+                    <p class="x-small fw-bold mb-2" style="color:#818cf8">Registrar llave pública (.pub) — soporte</p>
+                    <textarea id="sshPublicKeyAdmin" class="form-control form-control-premium mb-2" rows="3"
+                              placeholder="ssh-ed25519 AAAA... usuario@equipo"
+                              style="font-family:monospace;font-size:11px;background:rgba(0,0,0,0.3);color:#10b981;"></textarea>
+                    <button type="button" id="btnRegistrarPub" class="btn btn-sm btn-outline-primary">
+                        <i class="fas fa-upload me-1"></i>Registrar pública
+                    </button>
+                </div>
+
+                <div class="mb-3">
+                    <p class="x-small fw-bold mb-2" style="color:#818cf8">Bitácora de eventos SSH</p>
+                    <div id="sshEventos" class="small text-muted" style="max-height:150px;overflow:auto;">
+                        <p class="mb-0">Sin eventos registrados.</p>
+                    </div>
+                </div>
+
+                <button type="button" id="btnRevocarSSH" class="btn btn-danger">
+                    <i class="fas fa-ban me-1"></i>Revocar acceso SSH
+                </button>
+                {% else %}
+                <!-- ── Panel USUARIO: generación, carga propia y descarga ── -->
+                <ul class="nav nav-tabs" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link active" id="tab-generar" data-bs-toggle="tab"
+                                data-bs-target="#pane-generar" type="button" role="tab">
+                            <i class="fas fa-magic me-1"></i>Generar nuevo par
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="tab-cargar" data-bs-toggle="tab"
+                                data-bs-target="#pane-cargar" type="button" role="tab">
+                            <i class="fas fa-upload me-1"></i>Cargar llave propia
+                        </button>
+                    </li>
+                </ul>
+                <div class="tab-content pt-3">
+                    <div class="tab-pane fade show active" id="pane-generar" role="tabpanel">
+                        <div class="alert alert-warning small mb-3">
+                            <i class="fas fa-exclamation-triangle me-2"></i>
+                            Se genera un par <strong>ed25519</strong> en memoria. La privada se descarga
+                            <strong>una sola vez</strong>: el servidor nunca la guarda. Si existe una llave
+                            activa, quedará revocada automáticamente.
+                        </div>
+                        <button type="button" id="btnGenerarSSH" class="btn btn-warning">
+                            <i class="fas fa-key me-1"></i>Generar nuevo par de llaves (ed25519)
+                        </button>
+                    </div>
+                    <div class="tab-pane fade" id="pane-cargar" role="tabpanel">
+                        <p class="x-small text-muted mb-2">Pegá una llave pública existente (ssh-ed25519 o ssh-rsa).</p>
+                        <textarea id="sshPublicKey" class="form-control form-control-premium mb-2" rows="3"
+                                  placeholder="ssh-ed25519 AAAA... usuario@equipo"
+                                  style="font-family:monospace;font-size:11px;background:rgba(0,0,0,0.3);color:#10b981;"></textarea>
+                        <button type="button" id="btnCargarPub" class="btn btn-outline-primary">
+                            <i class="fas fa-upload me-1"></i>Validar y autorizar llave
+                        </button>
+                    </div>
+                </div>
+
+                <div id="sshPrivadaPanel" class="d-none mt-3 p-3 rounded-3"
+                     style="background:rgba(0,0,0,0.2);border:1px solid rgba(245,158,11,0.35);">
+                    <p class="x-small fw-bold mb-2" style="color:#f59e0b">
+                        <i class="fas fa-download me-1"></i>Descarga única de la llave privada
+                    </p>
+                    <textarea id="sshPrivateKey" class="form-control form-control-premium mb-2" rows="6" readonly
+                              style="font-family:monospace;font-size:10px;background:rgba(0,0,0,0.4);color:#10b981;"></textarea>
+                    <div class="d-flex flex-wrap gap-2 mb-2">
+                        <button type="button" id="btnDescargarPrivada" class="btn btn-sm btn-warning">
+                            <i class="fas fa-download me-1"></i>Descargar llave privada
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="sshCopiar('sshCmdChmod')">
+                            <i class="fas fa-copy me-1"></i>Copiar chmod
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="sshCopiar('sshCmdSsh')">
+                            <i class="fas fa-copy me-1"></i>Copiar ssh
+                        </button>
+                    </div>
+                    <ol class="x-small text-muted mb-0 ps-3">
+                        <li>Descarga <code id="sshNombreArchivo">id_ed25519</code>.</li>
+                        <li>Permisos: <code id="sshCmdChmod">chmod 600 id_ed25519</code></li>
+                        <li>Conexión: <code id="sshCmdSsh">ssh -i ...</code></li>
+                    </ol>
+                </div>
+
+                <div class="mt-4 pt-3 border-top border-secondary border-opacity-25">
+                    <button type="button" id="btnRevocarSSH" class="btn btn-outline-danger">
+                        <i class="fas fa-ban me-1"></i>Revocar / invalidar llave actual
+                    </button>
+                </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    const esAdmin = {{ 'true' if ssh_admin else 'false' }};
+    let solicitudId = null;
+    let privadaActual = '';
+    let nombreArchivo = '';
+
+    const $ = (id) => document.getElementById(id);
+
+    function csrfToken() {
+        const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+    }
+
+    function mensaje(texto, tipo, ocultar) {
+        const el = $('sshMensaje');
+        if (!el) return;
+        if (ocultar || !texto) {
+            el.className = 'alert d-none';
+            el.textContent = '';
+            return;
+        }
+        el.className = 'alert alert-' + (tipo || 'info');
+        el.textContent = texto;
+    }
+
+    async function api(url, opciones) {
+        const cfg = Object.assign({}, opciones || {});
+        cfg.method = cfg.method || 'GET';
+        cfg.headers = Object.assign({
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrfToken()
+        }, cfg.headers || {});
+        const res = await fetch(url, cfg);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || (!data.success && res.status !== 200)) {
+            throw new Error(data.error || ('HTTP ' + res.status));
+        }
+        return data;
+    }
+
+    function formatoFecha(valor) {
+        if (!valor) return '—';
+        const f = new Date(valor);
+        return isNaN(f.getTime()) ? valor : f.toLocaleString();
+    }
+
+    function renderEstado(data) {
+        $('sshProyecto').textContent = data.solicitud
+            ? ('#' + data.solicitud.id + ' · ' + (data.solicitud.proyecto || '')) : '—';
+        $('sshUser').textContent = data.usuario || '—';
+        $('sshHost').textContent = data.host + (data.port ? ' · puerto ' + data.port : '');
+        // Si no hay activa, mostramos la última (REVOKED) para fines de auditoría.
+        const clave = data.clave || data.ultima_clave;
+        const activa = !!(data.clave && data.clave.vigente);
+        $('sshFingerprint').textContent = clave ? clave.fingerprint : 'Sin llave registrada';
+        $('sshCreated').textContent = clave ? formatoFecha(clave.created_at) : '—';
+        $('sshExpires').textContent = clave ? formatoFecha(clave.expires_at) : '—';
+        $('sshPublicKeyActual').value = clave ? clave.public_key : '';
+        const estado = !clave ? 'SIN LLAVE' : (activa ? 'ACTIVA' : clave.status);
+        $('sshEstado').textContent = estado;
+        $('sshEstado').style.color = activa ? '#059669' : '#dc2626';
+        const btnRevocar = $('btnRevocarSSH');
+        if (btnRevocar) btnRevocar.disabled = !activa;
+
+        const eventos = $('sshEventos');
+        if (eventos) {
+            if (!data.eventos || !data.eventos.length) {
+                eventos.innerHTML = '<p class="mb-0">Sin eventos registrados.</p>';
+            } else {
+                eventos.innerHTML = data.eventos.map(function (e) {
+                    return '<div class="mb-1"><span class="badge bg-secondary me-1">' +
+                        e.evento + '</span>' + formatoFecha(e.fecha) +
+                        (e.fingerprint ? ' · <code>' + e.fingerprint + '</code>' : '') +
+                        (e.detalle ? '<br><span class="x-small">' + e.detalle + '</span>' : '') +
+                        '</div>';
+                }).join('');
+            }
+        }
+    }
+
+    window.sshCargarEstado = async function (id) {
+        if (id) solicitudId = Number(id);
+        if (!solicitudId) return;
+        try {
+            renderEstado(await api('/api/ssh/keys/' + solicitudId));
+        } catch (e) {
+            mensaje(e.message, 'danger');
+        }
+    };
+
+    window.sshCopiar = function (id) {
+        const texto = $(id) ? $(id).textContent : '';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(texto)
+                .then(() => mensaje('Comando copiado al portapapeles.', 'success'))
+                .catch(() => mensaje('No se pudo copiar; seleccioná el texto manualmente.', 'warning'));
+        } else {
+            mensaje('Copiá el comando manualmente desde el recuadro.', 'warning');
+        }
+    };
+
+    function limpiarPrivada() {
+        privadaActual = '';
+        nombreArchivo = '';
+        const panel = $('sshPrivadaPanel');
+        if (panel) panel.classList.add('d-none');
+        if ($('sshPrivateKey')) $('sshPrivateKey').value = '';
+    }
+
+    function descargarPrivada() {
+        if (!privadaActual) {
+            mensaje('La llave privada ya no está disponible en esta sesión.', 'warning');
+            return;
+        }
+        const blob = new Blob([privadaActual], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = nombreArchivo || 'id_ed25519';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+
+    window.abrirModalSSH = function (id) {
+        solicitudId = Number(id);
+        const sel = $('sshSolicitudSelect');
+        if (sel) sel.value = String(solicitudId);
+        limpiarPrivada();
+        mensaje('', 'info', true);
+        const el = $('modalSSHKeys');
+        bootstrap.Modal.getOrCreateInstance(el).show();
+        sshCargarEstado(solicitudId);
+    };
+
+    function mostrarPrivada(data) {
+        privadaActual = data.private_key || '';
+        nombreArchivo = data.filename || 'id_ed25519';
+        $('sshPrivateKey').value = privadaActual;
+        $('sshNombreArchivo').textContent = nombreArchivo;
+        $('sshCmdChmod').textContent = data.chmod_command || ('chmod 600 ' + nombreArchivo);
+        $('sshCmdSsh').textContent = data.ssh_command || '';
+        $('sshPrivadaPanel').classList.remove('d-none');
+        mensaje('Llave generada. Descargala ahora: no podrás volver a obtenerla.', 'success');
+        // Descarga única directa (si el navegador la bloquea, usar el botón).
+        descargarPrivada();
+        sshCargarEstado(solicitudId);
+    }
+
+    function ocupado(boton, estado) {
+        if (!boton) return;
+        if (estado) {
+            boton.dataset.htmlOriginal = boton.innerHTML;
+            boton.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando...';
+            boton.disabled = true;
+        } else {
+            if (boton.dataset.htmlOriginal) boton.innerHTML = boton.dataset.htmlOriginal;
+            boton.disabled = false;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        const modalEl = $('modalSSHKeys');
+        if (!modalEl) return;
+
+        modalEl.addEventListener('hidden.bs.modal', limpiarPrivada);
+
+        const btnDescargar = $('btnDescargarPrivada');
+        if (btnDescargar) btnDescargar.addEventListener('click', descargarPrivada);
+
+        const btnRevocar = $('btnRevocarSSH');
+        if (btnRevocar) btnRevocar.addEventListener('click', async function () {
+            if (!confirm('¿Revocar el acceso SSH? La llave actual dejará de funcionar de inmediato.')) return;
+            ocupado(this, true);
+            try {
+                const data = await api('/api/ssh/keys/revoke/' + solicitudId, { method: 'POST' });
+                mensaje(data.mensaje || 'Acceso SSH revocado.', 'success');
+                limpiarPrivada();
+                await sshCargarEstado(solicitudId);
+            } catch (e) {
+                mensaje(e.message, 'danger');
+            } finally {
+                ocupado(this, false);
+            }
+        });
+
+        if (esAdmin) {
+            const btnPublica = $('btnRegistrarPub');
+            if (btnPublica) btnPublica.addEventListener('click', async function () {
+                const publica = $('sshPublicKeyAdmin').value.trim();
+                if (!publica) {
+                    mensaje('Pegá una llave pública válida antes de continuar.', 'warning');
+                    return;
+                }
+                ocupado(this, true);
+                try {
+                    const data = await api('/api/ssh/keys/upload/' + solicitudId, {
+                        method: 'POST',
+                        body: JSON.stringify({ public_key: publica })
+                    });
+                    $('sshPublicKeyAdmin').value = '';
+                    mensaje('Llave pública registrada y sincronizada en el clúster.', 'success');
+                    await sshCargarEstado(solicitudId);
+                } catch (e) {
+                    mensaje(e.message, 'danger');
+                } finally {
+                    ocupado(this, false);
+                }
+            });
+            return;
+        }
+
+        const btnGenerar = $('btnGenerarSSH');
+        if (btnGenerar) btnGenerar.addEventListener('click', async function () {
+            const aviso = '¿Generar un nuevo par ed25519? La llave anterior (si existe) quedará revocada y la privada solo se descargará ahora.';
+            if (!confirm(aviso)) return;
+            ocupado(this, true);
+            try {
+                mostrarPrivada(await api('/api/ssh/keys/generate/' + solicitudId, { method: 'POST' }));
+            } catch (e) {
+                mensaje(e.message, 'danger');
+            } finally {
+                ocupado(this, false);
+            }
+        });
+
+        const btnCargar = $('btnCargarPub');
+        if (btnCargar) btnCargar.addEventListener('click', async function () {
+            const publica = $('sshPublicKey').value.trim();
+            if (!publica) {
+                mensaje('Pegá una llave pública válida antes de continuar.', 'warning');
+                return;
+            }
+            ocupado(this, true);
+            try {
+                await api('/api/ssh/keys/upload/' + solicitudId, {
+                    method: 'POST',
+                    body: JSON.stringify({ public_key: publica })
+                });
+                $('sshPublicKey').value = '';
+                limpiarPrivada();
+                mensaje('Llave pública validada y autorizada en el clúster.', 'success');
+                await sshCargarEstado(solicitudId);
+            } catch (e) {
+                mensaje(e.message, 'danger');
+            } finally {
+                ocupado(this, false);
+            }
+        });
+    });
+
+    const sel = $('sshSolicitudSelect');
+    if (sel && sel.value) sshCargarEstado(sel.value);
+})();
+</script>

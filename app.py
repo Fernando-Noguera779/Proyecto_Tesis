@@ -2981,6 +2981,110 @@ def rechazar_solicitud(id):
     return redirect(url_for('dashboard'))
 
 
+def _cuentas_proyectos_vigentes():
+    """Accounts Slurm que todavía tienen un proyecto aprobado en la BD."""
+    cuentas = set()
+    filas = (
+        db.session.query(Proyecto, Solicitud)
+        .join(
+            SolicitudAprobada,
+            Proyecto.id_solicitud_aprobada == SolicitudAprobada.id_solicitud_aprobada,
+        )
+        .join(Solicitud, SolicitudAprobada.id_solicitud_origen == Solicitud.id_solicitud)
+        .all()
+    )
+    for proyecto, solicitud in filas:
+        cuenta = proyecto.slurm_account or solicitud.slurm_account
+        if not cuenta:
+            principal = (
+                db.session.query(Investigador.nombre_completo)
+                .join(
+                    ParticipacionProyecto,
+                    ParticipacionProyecto.id_investigador == Investigador.id_investigador,
+                )
+                .filter(
+                    ParticipacionProyecto.id_proyecto == proyecto.id_proyecto,
+                    ParticipacionProyecto.rol_en_proyecto == 'PRINCIPAL',
+                )
+                .first()
+            )
+            nombre = (
+                (principal[0] if principal else None)
+                or solicitud.nombre_solicitante
+                or (solicitud.usuario.nombre_apellido if solicitud.usuario else '')
+            )
+            cuenta = account_de_investigador(nombre)
+        if cuenta:
+            cuentas.add(cuenta.strip())
+    return cuentas
+
+
+def _limpiar_snapshots_slurm():
+    """Quita de los snapshots los jobs/counts de proyectos ya eliminados.
+
+    Los snapshots son datos históricos recibidos por /api/slurm/push. Si no
+    se purgan, el panel "Slurm Accounting" sigue mostrando accounts y jobs
+    huérfanos aunque las solicitudes que los generaron ya no existan.
+    """
+    snapshots = SlurmSnapshot.query.all()
+    if not snapshots:
+        return
+
+    cuentas = _cuentas_proyectos_vigentes()
+    if not cuentas:
+        SlurmSnapshot.query.delete(synchronize_session=False)
+        return
+
+    for snap in snapshots:
+        data = (snap.payload or {}).get('data')
+        if not isinstance(data, dict):
+            continue
+
+        accounts = [
+            a for a in (data.get('accounts') or [])
+            if isinstance(a, dict) and (a.get('account') or '') in cuentas
+        ]
+        jobs = [
+            j for j in (data.get('jobs') or [])
+            if isinstance(j, dict) and (j.get('account') or 'default') in cuentas
+        ]
+        usuarios = set()
+        for cuenta in accounts:
+            usuarios.update(
+                str(u).lower() for u in (cuenta.get('users') or []) if u
+            )
+        for job in jobs:
+            if job.get('user'):
+                usuarios.add(str(job['user']).lower())
+        users = [
+            u for u in (data.get('users') or [])
+            if isinstance(u, dict)
+            and str(u.get('username') or '').lower() in usuarios
+        ]
+
+        if not accounts and not jobs:
+            db.session.delete(snap)
+            continue
+
+        nuevo_data = dict(data)
+        nuevo_data['accounts'] = accounts
+        nuevo_data['jobs'] = jobs
+        nuevo_data['users'] = users
+        overview = dict(nuevo_data.get('overview') or {})
+        overview['jobs'] = len(jobs)
+        overview['users_active'] = len(users)
+        overview['cpu_h_total'] = round(
+            sum(float(a.get('cpu_h') or 0) for a in accounts), 2
+        )
+        overview['gpu_h_total'] = round(
+            sum(float(a.get('gpu_h') or 0) for a in accounts), 2
+        )
+        nuevo_data['overview'] = overview
+        payload = dict(snap.payload or {})
+        payload['data'] = nuevo_data
+        snap.payload = payload
+
+
 def _eliminar_proyectos_de_solicitudes(ids_solicitudes):
     """Borra aprobaciones, proyectos y participaciones de esas solicitudes."""
     ids_solicitudes = list(ids_solicitudes)
@@ -3031,6 +3135,10 @@ def borrar_solicitud(id):
         ).delete(synchronize_session=False)
         _eliminar_proyectos_de_solicitudes([solicitud.id_solicitud])
         db.session.delete(solicitud)
+        try:
+            _limpiar_snapshots_slurm()
+        except Exception as e:
+            registrar_error(e, contexto='borrar_solicitud: limpiar snapshots Slurm')
         db.session.commit()
     except Exception as e:
         db.session.rollback()
@@ -3059,6 +3167,10 @@ def borrar_todas_solicitudes():
         SolicitudAprobada.query.delete()
         HistorialSolicitud.query.delete()
         Solicitud.query.delete()
+        try:
+            _limpiar_snapshots_slurm()
+        except Exception as e:
+            registrar_error(e, contexto='borrar_todas_solicitudes: limpiar snapshots Slurm')
         db.session.commit()
         flash('Todas las solicitudes y sus datos asociados fueron eliminados.', 'info')
     except Exception as e:
@@ -3858,10 +3970,40 @@ def proyectos():
         'proyectos': len(db_proyectos),
     }
 
+    # ── 6b. SOLO CUENTAS VIGENTES ────────────────────────────────────
+    # Un snapshot puede seguir trayendo accounts/jobs de proyectos que ya
+    # se borraron. La contabilización debe quedar vacía en ese caso; el
+    # filtrado se aplica también a los administradores para que el panel
+    # no muestre consumos huérfanos de solicitudes eliminadas.
+    usuarios_vigentes = {u.lower() for u in mis_users}
+    real_accounts = [a for a in real_accounts if a.get('account') in mis_accts]
+    real_users = [
+        u for u in real_users
+        if (u.get('username') or '').lower() in usuarios_vigentes
+    ]
+    real_jobs = [
+        j for j in real_jobs
+        if (j.get('account') or 'default') in mis_accts
+    ]
+
+    cluster_summary['cpu_h'] = round(
+        sum(a.get('cpu_h', 0) for a in real_accounts), 1
+    )
+    cluster_summary['gpu_h'] = round(
+        sum(a.get('gpu_h', 0) for a in real_accounts), 1
+    )
+    cluster_summary['jobs'] = len(real_jobs)
+    cluster_summary['users_active'] = len({
+        (j.get('user') or '').lower()
+        for j in real_jobs if (j.get('user') or '').strip()
+    })
+    tot_cpu_h = (
+        sum(a.get('cpu_h', 0) for a in real_accounts)
+        or sum(u['cpu_h'] for u in real_users)
+        or 1
+    )
+
     if not is_admin:
-        real_users = [u for u in real_users if (u.get('username') or '').lower() in mis_users]
-        real_accounts = [a for a in real_accounts if a.get('account') in mis_accts]
-        real_jobs = [j for j in real_jobs if j.get('account') in mis_accts or (j.get('user') or '').lower() in mis_users]
         breakdown = {'nodes': [], 'users': [], 'software': [], 'totals': {}}
         chart_monthly = {'labels': [], 'cpu_h': [], 'gpu_h': []}
         chart_software = {'labels': [], 'cpu_h': [], 'gpu_h': []}
@@ -5690,18 +5832,229 @@ def admin_errores_limpiar():
     return redirect(url_for('admin_errores'))
 
 
+COLUMNAS_CSV_SOLICITUDES = [
+    'nombre_solicitante', 'correo_solicitante', 'facultad', 'carrera',
+    'nombre_proyecto', 'asignatura_modulo', 'profesor_tutor',
+    'software_requerido', 'fecha_inicio', 'fecha_finalizacion_estimada',
+    'fecha_solicitud', 'estado', 'observaciones', 'acceso_nodos',
+    'maquina_virtual', 'autorizado_por', 'detalles_mv',
+]
+
+_CSV_COLUMNAS_OBLIGATORIAS = {
+    'nombre_proyecto', 'nombre_solicitante', 'correo_solicitante',
+    'fecha_inicio', 'fecha_finalizacion_estimada',
+}
+_CSV_ESTADOS = {
+    'PENDIENTE': 'PENDIENTE',
+    'ACEPTADA': 'ACEPTADA',
+    'APROBADA': 'ACEPTADA',
+    'RECHAZADA': 'RECHAZADA',
+    'FINALIZADO': 'FINALIZADO',
+    'FINALIZADA': 'FINALIZADO',
+}
+_CSV_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _csv_fecha(valor, obligatoria=True):
+    """Parsea AAAA-MM-DD (formato de exportación) o DD/MM/AAAA."""
+    texto = (valor or '').strip()
+    if not texto:
+        if obligatoria:
+            raise ValueError('la fecha es obligatoria')
+        return None
+    for formato in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y'):
+        try:
+            return datetime.strptime(texto, formato).date()
+        except ValueError:
+            continue
+    raise ValueError(f'fecha "{texto}" no válida (use AAAA-MM-DD o DD/MM/AAAA)')
+
+
+def _csv_booleano(valor):
+    texto = (valor or '').strip().lower()
+    if texto in ('', 'no', 'n', 'false', 'falso', '0'):
+        return False
+    if texto in ('sí', 'si', 's', 'true', 'verdadero', 'yes', 'y', '1'):
+        return True
+    raise ValueError(f'booleano "{valor}" no válido (use SÍ/NO o TRUE/FALSE)')
+
+
+def _csv_estado(valor):
+    texto = (valor or '').strip().upper()
+    if not texto:
+        return 'PENDIENTE'
+    if texto in _CSV_ESTADOS:
+        return _CSV_ESTADOS[texto]
+    raise ValueError(
+        f'estado "{valor}" no válido '
+        '(PENDIENTE, ACEPTADA, RECHAZADA o FINALIZADO)'
+    )
+
+
 @app.route('/cargar-csv', methods=['GET', 'POST'])
 def cargar_csv():
+    """Importa solicitudes desde el CSV generado por /exportar-csv."""
     if 'user_id' not in session or not session.get('is_admin'):
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
 
+    usuario_importador = db.session.get(Usuario, session['user_id'])
+    if usuario_importador is None:
+        flash('No se pudo identificar al usuario de la sesión.', 'danger')
+        return redirect(url_for('index'))
+
     unread_count, unread_notifs = get_unread_notifications(session.get('user_id'))
-    resultado = None
+    resultado = {'insertadas': 0, 'omitidas': 0, 'errores': []}
 
     if request.method == 'POST':
-        flash('Función de carga CSV en desarrollo.', 'info')
-        return redirect(url_for('cargar_csv'))
+        archivo = request.files.get('csv_file')
+        if archivo is None or not (archivo.filename or '').strip():
+            resultado['errores'].append('Seleccione un archivo CSV.')
+        elif not archivo.filename.lower().endswith('.csv'):
+            resultado['errores'].append('El archivo debe tener extensión .csv.')
+        else:
+            try:
+                crudo = archivo.read(_CSV_MAX_BYTES + 1)
+                if len(crudo) > _CSV_MAX_BYTES:
+                    raise ValueError('el archivo supera el límite de 5 MB')
+                try:
+                    texto = crudo.decode('utf-8-sig')
+                except UnicodeDecodeError:
+                    texto = crudo.decode('cp1252')
+
+                lector = csv.DictReader(io.StringIO(texto))
+                encabezados = {
+                    (cabecera or '').strip().lower()
+                    for cabecera in (lector.fieldnames or [])
+                }
+                faltan = sorted(_CSV_COLUMNAS_OBLIGATORIAS - encabezados)
+                if faltan:
+                    raise ValueError(
+                        'faltan columnas obligatorias: ' + ', '.join(faltan)
+                    )
+
+                claves_existentes = {
+                    (
+                        (s.nombre_proyecto or '').strip().lower(),
+                        (s.correo_solicitante or '').strip().lower(),
+                        s.fecha_inicio,
+                    )
+                    for s in Solicitud.query.all()
+                }
+                nuevas = []
+
+                for numero, fila in enumerate(lector, start=2):
+                    if not isinstance(fila, dict):
+                        continue
+                    fila = {
+                        (clave or '').strip().lower(): valor.strip()
+                        if isinstance(valor, str) else valor
+                        for clave, valor in fila.items() if clave
+                    }
+                    if not any(str(v or '').strip() for v in fila.values()):
+                        continue
+
+                    try:
+                        nombre_proyecto = (fila.get('nombre_proyecto') or '').strip()
+                        if not nombre_proyecto:
+                            raise ValueError('falta nombre_proyecto')
+
+                        correo = (fila.get('correo_solicitante') or '').strip()
+                        if not correo:
+                            correo = usuario_importador.correo_electronico
+                        correo_norm = correo.lower()
+
+                        usuario = next(
+                            (u for u in Usuario.query.all()
+                             if (u.correo_electronico or '').strip().lower() == correo_norm),
+                            None,
+                        )
+                        id_solicitante = (
+                            usuario.id_usuario if usuario
+                            else usuario_importador.id_usuario
+                        )
+                        nombre_solicitante = (
+                            (fila.get('nombre_solicitante') or '').strip()
+                            or (usuario.nombre_apellido if usuario
+                                else usuario_importador.nombre_apellido)
+                        )
+                        correo = (usuario.correo_electronico if usuario else correo)
+
+                        fecha_inicio = _csv_fecha(fila.get('fecha_inicio'))
+                        fecha_fin = _csv_fecha(fila.get('fecha_finalizacion_estimada'))
+                        fecha_solicitud = (
+                            _csv_fecha(fila.get('fecha_solicitud'), obligatoria=False)
+                            or datetime.now().date()
+                        )
+                        if fecha_fin < fecha_inicio:
+                            raise ValueError(
+                                'fecha_finalizacion_estimada es anterior a fecha_inicio'
+                            )
+
+                        clave = (nombre_proyecto.lower(), correo_norm, fecha_inicio)
+                        if clave in claves_existentes:
+                            resultado['omitidas'] += 1
+                            continue
+                        claves_existentes.add(clave)
+
+                        nuevas.append(Solicitud(
+                            id_usuario_solicitante=id_solicitante,
+                            facultad=fila.get('facultad') or None,
+                            carrera=fila.get('carrera') or None,
+                            nombre_proyecto=nombre_proyecto,
+                            asignatura_modulo=fila.get('asignatura_modulo') or None,
+                            profesor_tutor=fila.get('profesor_tutor') or None,
+                            software_requerido=fila.get('software_requerido') or None,
+                            fecha_inicio=fecha_inicio,
+                            fecha_finalizacion_estimada=fecha_fin,
+                            observaciones=fila.get('observaciones') or None,
+                            fecha_solicitud=fecha_solicitud,
+                            nombre_solicitante=nombre_solicitante,
+                            correo_solicitante=correo,
+                            estado=_csv_estado(fila.get('estado')),
+                            acceso_nodos=_csv_booleano(fila.get('acceso_nodos')),
+                            maquina_virtual=_csv_booleano(fila.get('maquina_virtual')),
+                            detalles_mv=fila.get('detalles_mv') or None,
+                            autorizado_por=fila.get('autorizado_por') or None,
+                        ))
+                    except ValueError as e:
+                        resultado['errores'].append(f'Fila {numero}: {e}')
+
+                if nuevas:
+                    db.session.add_all(nuevas)
+                    db.session.flush()
+                    for solicitud in nuevas:
+                        registrar_historial(
+                            id_solicitud=solicitud.id_solicitud,
+                            estado_anterior=None,
+                            estado_nuevo=solicitud.estado,
+                            id_usuario=session.get('user_id'),
+                            observacion='Solicitud importada desde CSV',
+                        )
+                    db.session.commit()
+                    resultado['insertadas'] = len(nuevas)
+                elif not resultado['errores'] and not resultado['omitidas']:
+                    resultado['errores'].append('El CSV no contiene solicitudes para importar.')
+            except Exception as e:
+                db.session.rollback()
+                registrar_error(e, contexto='cargar_csv: importar solicitudes')
+                resultado['errores'].append(f'No se pudo procesar el CSV: {e}')
+
+        if resultado['insertadas'] and not resultado['errores']:
+            categoria = 'success'
+        elif resultado['insertadas'] or resultado['omitidas']:
+            categoria = 'warning'
+        else:
+            categoria = 'danger'
+        flash(
+            f"Importación CSV: {resultado['insertadas']} insertadas, "
+            f"{resultado['omitidas']} omitidas, "
+            f"{len(resultado['errores'])} errores.",
+            categoria,
+        )
+        unread_count, unread_notifs = get_unread_notifications(session.get('user_id'))
+        return render_template('cargar_csv.html', resultado=resultado,
+                               unread_count=unread_count, unread_notifs=unread_notifs)
 
     return render_template('cargar_csv.html', resultado=None,
                            unread_count=unread_count, unread_notifs=unread_notifs)
@@ -5714,13 +6067,7 @@ def exportar_csv():
         flash('Acceso no autorizado', 'danger')
         return redirect(url_for('index'))
 
-    columnas = [
-        'nombre_solicitante', 'correo_solicitante', 'facultad', 'carrera',
-        'nombre_proyecto', 'asignatura_modulo', 'profesor_tutor',
-        'software_requerido', 'fecha_inicio', 'fecha_finalizacion_estimada',
-        'fecha_solicitud', 'estado', 'observaciones', 'acceso_nodos',
-        'maquina_virtual', 'autorizado_por', 'detalles_mv',
-    ]
+    columnas = COLUMNAS_CSV_SOLICITUDES
 
     def valor_csv(solicitud, columna):
         valor = getattr(solicitud, columna)

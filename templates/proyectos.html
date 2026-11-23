@@ -222,6 +222,7 @@
                 </table>
             </div>
 
+            {% if proyectos %}
             <details class="mt-3">
                 <summary class="small fw-bold text-primary" style="cursor:pointer;">
                     <i class="fas fa-circle-chevron-right me-1"></i>Configuración Slurm (sacctmgr, QOS, FairShare) y comandos
@@ -237,6 +238,12 @@ sacctmgr add qos qos_x set GrpTRES=cpu=64...
 sbatch --account=proyecto_x trabajo.sh</pre>
                 </div>
             </details>
+            {% else %}
+            <p class="small text-muted mb-0 mt-3">
+                <i class="fas fa-info-circle me-1"></i>
+                No hay proyectos vigentes: la configuración y los comandos Slurm se ocultan.
+            </p>
+            {% endif %}
         </div>
 
         <!-- ── Tabla Accounts (Simplificada) ──────────────────────── -->

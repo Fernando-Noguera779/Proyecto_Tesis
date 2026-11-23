@@ -1655,7 +1655,7 @@ def _slurm_comando_remoto(comando, timeout=25):
     """Ejecuta un comando de Slurm dentro de slurmctld.
 
     Orden: SSH por Paramiko (``ARANDU_SSH_PORT``) y, si no está disponible,
-    ``sudo -n docker exec <contenedor> ...``. El sshd del contenedor se
+    ``docker exec <contenedor> ...``. El sshd del contenedor se
     arranca a mano y no sobrevive a un reinicio, por eso el fallback local
     es importante para que /proyectos siga mostrando datos reales.
 
@@ -1686,8 +1686,10 @@ def _slurm_comando_remoto(comando, timeout=25):
     )
     if docker_bin:
         try:
+            # CAMBIO: Se elimina '/usr/bin/sudo', '-n' de los argumentos.
+            # Ahora se ejecuta docker directamente como el usuario fnoguera.
             resultado = subprocess.run(
-                ['/usr/bin/sudo', '-n', docker_bin, 'exec', container,
+                [docker_bin, 'exec', container,
                  '/bin/sh', '-c', comando],
                 capture_output=True, text=True, timeout=timeout
             )
@@ -1700,7 +1702,6 @@ def _slurm_comando_remoto(comando, timeout=25):
             errores.append(f'docker exec: {e}')
 
     return False, '', ' | '.join(x for x in errores if x)
-
 
 def _slurm_gpu_de_gres(valor):
     """Extrae la cantidad de GPUs de un campo GRES/TRES de Slurm.

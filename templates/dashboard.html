@@ -345,7 +345,7 @@
                         <span class="info-chip"><i class="fas fa-chalkboard-teacher"></i><span class="chip-label">Tutor:</span>{{ s.profesor_tutor or '—' }}</span>
                         <span class="info-chip"><i class="fas fa-university"></i><span class="chip-label">Facultad:</span>{{ s.facultad or '—' }}</span>
                         <span class="info-chip"><i class="fas fa-graduation-cap"></i><span class="chip-label">Carrera:</span>{{ s.carrera or '—' }}</span>
-                        <span class="info-chip"><i class="far fa-calendar-alt"></i>{{ s.fecha_inicio.strftime('%d/%m/%Y') }} → {{ s.fecha_finalizacion_estimada.strftime('%d/%m/%Y') }}</span>
+                        <span class="info-chip"><i class="far fa-calendar-alt"></i>{{ s.fecha_inicio.strftime('%d/%m/%Y') if s.fecha_inicio else '—' }} → {{ s.fecha_finalizacion_estimada.strftime('%d/%m/%Y') if s.fecha_finalizacion_estimada else '—' }}</span>
                         {% if s.asignatura_modulo %}
                         <span class="info-chip"><i class="fas fa-book"></i><span class="chip-label">Módulo:</span>{{ s.asignatura_modulo }}</span>
                         {% endif %}
@@ -644,12 +644,12 @@
                             <div class="col-md-6">
                                 <label class="form-label small fw-bold">Fecha de Inicio</label>
                                 <input type="date" name="fecha_inicio" class="form-control form-control-premium"
-                                       value="{{ s.fecha_inicio.strftime('%Y-%m-%d') }}">
+                                       value="{{ s.fecha_inicio.strftime('%Y-%m-%d') if s.fecha_inicio else '' }}">
                             </div>
                             <div class="col-md-6">
                                 <label class="form-label small fw-bold">Fecha de Finalización</label>
                                 <input type="date" name="fecha_finalizacion_estimada" class="form-control form-control-premium"
-                                       value="{{ s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') }}">
+                                       value="{{ s.fecha_finalizacion_estimada.strftime('%Y-%m-%d') if s.fecha_finalizacion_estimada else '' }}">
                             </div>
                             <div class="col-12">
                                 <label class="form-label small fw-bold">Software Requerido</label>
@@ -779,7 +779,7 @@
                                     <p class="modal-section-label">Periodo de Uso</p>
                                     <p class="mb-0">
                                         <i class="far fa-calendar-alt me-1 text-primary"></i>
-                                        {{ s.fecha_inicio.strftime('%d/%m/%Y') }} &rarr; {{ s.fecha_finalizacion_estimada.strftime('%d/%m/%Y') }}
+                                        {{ s.fecha_inicio.strftime('%d/%m/%Y') if s.fecha_inicio else '—' }} &rarr; {{ s.fecha_finalizacion_estimada.strftime('%d/%m/%Y') if s.fecha_finalizacion_estimada else '—' }}
                                     </p>
                                 </div>
                                 <div class="col-md-12">

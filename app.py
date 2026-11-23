@@ -1645,7 +1645,7 @@ def _slurm_sacctmgr(args_lista):
 
     # sacctmgr dentro del contenedor: probar rutas típicas
     sacctmgr_bin = '/usr/bin/sacctmgr'
-    comando = ['/usr/bin/sudo', '-n', docker_bin, 'exec', container,
+    comando = [docker_bin, 'exec', container,
                sacctmgr_bin, '-i']
     comando.extend(str(a) for a in args_lista)
 
@@ -2172,7 +2172,7 @@ def _slurm_crear_usuario_unix(unix_user):
     if not docker_bin:
         return False, '', 'docker no encontrado en /usr/bin, /usr/local/bin ni /bin'
 
-    container_cmd = ['/usr/bin/sudo', '-n', docker_bin, 'exec', container,
+    container_cmd = [docker_bin, 'exec', container,
                      '/usr/sbin/useradd', '-m', '-s', '/bin/bash', unix_user]
     try:
         r = subprocess.run(container_cmd, capture_output=True, text=True, timeout=15)
@@ -5576,8 +5576,8 @@ def ws_terminal_start(data):
                  if os.path.exists(p)),
                 'docker',
             )
-            os.execve('/usr/bin/sudo',
-                      ['sudo', docker_bin, 'exec', '-it', 'slurmctld', 'bash'],
+            os.execve(docker_bin,
+                      [docker_bin, 'exec', '-it', 'slurmctld', 'bash'],
                       os.environ)  # nosec B606 # docker_bin de allowlist de rutas del sistema; argv fijo; ejecucion en hijo post-fork; WS solo admin
 
         os.close(sfd)

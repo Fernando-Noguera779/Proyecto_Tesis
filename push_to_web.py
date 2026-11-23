@@ -39,7 +39,7 @@ def generar_jobs_reales(dias=DIAS_HISTORIAL):
     fecha_ini = (datetime.utcnow() - timedelta(days=dias)).strftime("%Y-%m-%d")
 
     cmd = [
-        "sudo", "docker", "exec", SLURM_CONTAINER,
+        "docker", "exec", SLURM_CONTAINER,
         "sacct", "-a",
         f"--starttime={fecha_ini}",
         "--format=JobID,JobName,User,Account,Partition,State,AllocCPUS,AllocTRES,NodeList,Start,Elapsed",
@@ -134,7 +134,7 @@ def _parse_elapsed(elapsed_str):
 
 # ── Nodos reales vía `sinfo` ──────────────────────────────────────────
 def _obtener_nodos_sinfo():
-    cmd = ["sudo", "docker", "exec", SLURM_CONTAINER,
+    cmd = ["docker", "exec", SLURM_CONTAINER,
            "sinfo", "-N", "-h", "-o", "%N|%T|%c|%m|%P"]
     try:
         resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=15)

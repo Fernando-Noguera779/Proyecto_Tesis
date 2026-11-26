@@ -369,10 +369,16 @@ sbatch --account=proyecto_x trabajo.sh</pre>
                         <!-- Mostramos solo los primeros 5 jobs para no saturar -->
                         {% for j in real_jobs[:5] %}
                         {% set acc = j.account if j.account and j.account != 'NULL' else 'default' %}
-                        <tr>
+                        {% set tracked = j.get('_tracked', acc in mis_accts) %}
+                        <tr class="{{ '' if tracked else 'opacity-75' }}">
                             <td class="ps-3"><code>{{ j.jobid }}</code></td>
                             <td><code>{{ j.user }}</code></td>
-                            <td><span class="badge bg-secondary bg-opacity-10 text-secondary">{{ acc }}</span></td>
+                            <td>
+                                <span class="badge bg-secondary bg-opacity-10 text-secondary">{{ acc }}</span>
+                                {% if not tracked %}
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis ms-1" title="Este account no está vinculado a un proyecto registrado en la BD">sin proyecto</span>
+                                {% endif %}
+                            </td>
                             <td>
                                 {% set st = j.state|upper %}
                                 {% if st == 'COMPLETED' %}<span class="badge bg-success bg-opacity-10 text-success-emphasis">{{ j.state }}</span>
@@ -566,11 +572,17 @@ sacctmgr modify account {{ acct }} set qos={{ qos }} fairshare={{ share }}</pre>
                                 <tbody>
                                     {% for j in real_jobs %}
                                     {% set acc = j.account if j.account and j.account != 'NULL' else 'default' %}
-                                    <tr>
+                                    {% set tracked = j.get('_tracked', acc in mis_accts) %}
+                                    <tr class="{{ '' if tracked else 'opacity-75' }}">
                                         <td class="ps-3"><code>{{ j.jobid }}</code></td>
                                         <td class="text-muted small">{{ j.name }}</td>
                                         <td><code>{{ j.user }}</code></td>
-                                        <td><span class="badge bg-secondary bg-opacity-10 text-secondary">{{ acc }}</span></td>
+                                        <td>
+                                            <span class="badge bg-secondary bg-opacity-10 text-secondary">{{ acc }}</span>
+                                            {% if not tracked %}
+                                            <span class="badge bg-warning bg-opacity-10 text-warning-emphasis ms-1" title="Este account no está vinculado a un proyecto registrado en la BD">sin proyecto</span>
+                                            {% endif %}
+                                        </td>
                                         <td><span class="badge bg-secondary bg-opacity-10 text-secondary">{{ j.partition }}</span></td>
                                         <td>
                                             {% set st = j.state|upper %}

@@ -4563,10 +4563,8 @@ def proyectos():
         u for u in real_users
         if (u.get('username') or '').lower() in usuarios_vigentes
     ]
-    real_jobs = [
-        j for j in real_jobs
-        if (j.get('account') or 'default') in mis_accts
-    ]
+    for j in real_jobs:
+        j['_tracked'] = (j.get('account') or 'default') in mis_accts
 
     cluster_summary['cpu_h'] = round(
         sum(a.get('cpu_h', 0) for a in real_accounts), 1
@@ -4610,6 +4608,7 @@ def proyectos():
         tot_cpu_h=tot_cpu_h, breakdown=breakdown,
         chart_monthly=chart_monthly, chart_software=chart_software,
         chart_nodes=chart_nodes, chart_partitions=chart_partitions,
+        mis_accts=mis_accts,
         unread_count=unread_count, unread_notifs=unread_notifs
     )
 

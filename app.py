@@ -2540,8 +2540,8 @@ def _slurm_particiones_en_vivo():
 
     formato = '%P|%a|%D|%C|%G|%N|%l'
     comandos = (
-        f'sinfo --noheader --format={formato}',
-        f'/usr/bin/sinfo --noheader --format={formato}',
+        f"sinfo --noheader --format='{formato}'",
+        f"/usr/bin/sinfo --noheader --format='{formato}'",
     )
     salida = ''
     ok = False

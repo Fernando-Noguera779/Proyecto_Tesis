@@ -401,15 +401,14 @@ sbatch --account=proyecto_x trabajo.sh</pre>
 
         <!-- ── Modales de detalle por Account (SE MANTIENEN IGUAL) ── -->
         {% for p in proyectos %}
-        {% set shares = [50, 30, 20] %}
-        {% set share = shares[loop.index0 % 3] %}
-        {% set cpu_lim = 64 if share == 50 else (48 if share == 30 else 32) %}
-        {% set maxwall = '07-00:00:00' if share == 50 else ('03-00:00:00' if share == 30 else '01-00:00:00') %}
-        {% set es_gpu = (p.id % 3 == 0) %}
-        {% set particion = 'gpu' if es_gpu else 'normal' %}
-        {% set gpu_lim = ((p.id % 4) + 1) if es_gpu else 0 %}
+        {% set share = p.share %}
+        {% set cpu_lim = p.cpu_lim %}
+        {% set gpu_lim = p.gpu_lim %}
+        {% set maxwall = p.maxwall %}
+        {% set es_gpu = gpu_lim > 0 %}
+        {% set particion = p.slurm_particion %}
         {% set acct = p.acct %}
-        {% set qos = 'qos_' ~ acct %}
+        {% set qos = p.slurm_qos %}
         <div class="modal fade" id="modalAcct{{ p.id }}" tabindex="-1" aria-hidden="true">
             <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
                 <div class="modal-content glass-card border-0 premium">

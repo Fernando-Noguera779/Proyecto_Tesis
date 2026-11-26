@@ -501,6 +501,12 @@ class Solicitud(db.Model):
     slurm_qos = db.Column(db.String(100))
     slurm_creado = db.Column(db.Boolean, default=False)
     slurm_unix_user_creado = db.Column(db.Boolean, default=False)
+    # Topología detectada en el clúster al aprobar/importar la solicitud.
+    slurm_particion = db.Column(db.String(100))
+    slurm_cpu_limit = db.Column(db.Integer)
+    slurm_gpu_limit = db.Column(db.Integer)
+    slurm_maxwall = db.Column(db.String(20))
+    slurm_fairshare = db.Column(db.Integer)
 
     usuario = db.relationship('Usuario', backref='solicitudes')
 
@@ -628,6 +634,11 @@ class Proyecto(db.Model):
     slurm_account = db.Column(db.String(100), unique=True, nullable=True)
     slurm_qos = db.Column(db.String(100), nullable=True)
     slurm_creado = db.Column(db.Boolean, default=False)
+    slurm_particion = db.Column(db.String(100))
+    slurm_cpu_limit = db.Column(db.Integer)
+    slurm_gpu_limit = db.Column(db.Integer)
+    slurm_maxwall = db.Column(db.String(20))
+    slurm_fairshare = db.Column(db.Integer)
 
     solicitud_aprobada = db.relationship('SolicitudAprobada', backref=db.backref('proyecto', uselist=False))
 
@@ -2417,6 +2428,454 @@ def _datos_investigador_solicitud(solicitud):
     return nombre, correo, institucion
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#   Aprovisionamiento Slurm desde importación CSV
+# ═══════════════════════════════════════════════════════════════════════
+# La importación masiva debe dejar el mismo estado que la aprobación
+# manual: Investigador, usuario Unix (si corresponde), Account, QOS,
+# asociación, SolicitudAprobada, Proyecto y ParticipacionProyecto. La
+# partición y los límites se infieren de la topología real (sinfo), no de
+# una lista fija normal/gpu.
+
+
+def _slurm_particiones_en_vivo():
+    """Descubre particiones del clúster con ``sinfo`` (cache 30 s).
+
+    Devuelve una lista de dicts: ``name``, ``state``, ``nodes``, ``cpus``,
+    ``gpu``, ``node_names`` y ``time``. Si Slurm no responde devuelve []
+    para que la importación siga funcionando con los valores por defecto.
+    """
+    clave = ('particiones',)
+    cacheado = _slurm_cache_get(clave)
+    if cacheado is not None:
+        return cacheado
+
+    formato = '%P|%a|%D|%C|%G|%N|%l'
+    comandos = (
+        f'sinfo --noheader --format={formato}',
+        f'/usr/bin/sinfo --noheader --format={formato}',
+    )
+    salida = ''
+    ok = False
+    for comando in comandos:
+        ok, salida, _error = _slurm_comando_remoto(comando, timeout=15)
+        if ok:
+            break
+
+    particiones = []
+    vistos = set()
+    if ok:
+        for linea in (salida or '').splitlines():
+            campos = [c.strip() for c in linea.split('|')]
+            if len(campos) < 7:
+                continue
+            nombre = campos[0].rstrip('*').strip()
+            if not nombre or nombre.lower() in vistos:
+                continue
+            vistos.add(nombre.lower())
+            total_cpus = 0
+            if '/' in campos[3]:
+                total_cpus = _slurm_entero(campos[3].rsplit('/', 1)[-1], 0)
+            else:
+                total_cpus = _slurm_entero(campos[3], 0)
+            gpu = _slurm_gpu_de_gres(campos[4])
+            if not gpu:
+                numeros = re.findall(r'gres/gpu(?:[^=,]*)?=(\d+)', campos[4])
+                gpu = sum(int(n) for n in numeros)
+            particiones.append({
+                'name': nombre,
+                'state': campos[1],
+                'nodes': _slurm_entero(campos[2], 0),
+                'cpus': total_cpus,
+                'gpu': gpu,
+                'node_names': campos[5],
+                'time': campos[6],
+            })
+
+    _slurm_cache_set(clave, particiones)
+    return particiones
+
+
+def _nodos_slurm_expandidos(valor):
+    """Convierte ``c[1-2]`` en ``{'c1', 'c2'}`` para comparar con el CSV."""
+    texto = (valor or '').lower()
+    nodos = set(re.findall(r'\b[a-z]+\d+\b', texto))
+    for prefijo, inicio, fin in re.findall(
+        r'\b([a-z]+)\[(\d+)-(\d+)\]', texto
+    ):
+        for numero in range(int(inicio), int(fin) + 1):
+            nodos.add(f'{prefijo}{numero}')
+    return nodos
+
+
+def _elegir_particion_solicitud(texto, particiones, preferencia=None, advertencias=None):
+    """Elige la partición acorde a la solicitud y a la topología detectada."""
+    if not particiones:
+        return ''
+
+    preferencia = (preferencia or '').strip().rstrip('*').strip()
+    if preferencia:
+        for particion in particiones:
+            if particion['name'].lower() == preferencia.lower():
+                return particion['name']
+        if advertencias is not None:
+            advertencias.append(
+                f'La partición "{preferencia}" no aparece en sinfo; '
+                'se usará de todos modos.'
+            )
+        return preferencia
+
+    bajo = ' '.join(str(texto or '').split()).lower()
+
+    def _primero(predicado):
+        for particion in particiones:
+            if predicado(particion):
+                return particion['name']
+        return ''
+
+    if any(palabra in bajo for palabra in (
+        'gpu', 'cuda', 'nvidia', 'tensor', 'deep learning',
+        'inteligencia artificial', ' machine learning', 'llm',
+    )):
+        elegida = _primero(
+            lambda p: p.get('gpu', 0) > 0 or 'gpu' in p['name'].lower()
+        )
+        if elegida:
+            return elegida
+
+    if any(palabra in bajo for palabra in (
+        'exclusiv', 'dedicad', 'nodo aparte', 'nodo propio', ' cpu ', 'cpu'
+    )):
+        elegida = _primero(
+            lambda p: p['name'].lower().startswith('cpu') or p.get('nodes', 0) <= 1
+        )
+        if elegida:
+            return elegida
+
+    mencionados = set(re.findall(r'\bc\d+\b', bajo))
+    if mencionados:
+        elegida = _primero(lambda p: bool(
+            mencionados & _nodos_slurm_expandidos(p.get('node_names'))
+        ))
+        if elegida:
+            return elegida
+
+    elegida = _primero(lambda p: p['name'].lower() == 'normal')
+    return elegida or particiones[0]['name']
+
+
+def _limitar_recursos_particion(particion, cpu_limit, gpu_limit):
+    """Ajusta los límites pedidos a lo que realmente ofrece la partición."""
+    if not particion:
+        return max(1, cpu_limit), max(0, gpu_limit)
+
+    cpus_totales = _slurm_entero(particion.get('cpus'), 0)
+    if cpus_totales > 0:
+        cpu_limit = min(cpu_limit, cpus_totales)
+
+    gpus_totales = _slurm_entero(particion.get('gpu'), 0)
+    if gpus_totales > 0:
+        gpu_limit = min(gpu_limit, gpus_totales)
+    elif 'gpu' not in (particion.get('name') or '').lower():
+        gpu_limit = 0
+
+    return max(1, cpu_limit), max(0, gpu_limit)
+
+
+def _aprovisionar_solicitud_csv(
+    solicitud, *, nombre_investigador, correo_investigador, institucion=None,
+    rol='PRINCIPAL', requiere_acceso=False, cpu_limit=None, gpu_limit=None,
+    maxwall=None, fairshare=None, particion=None, particiones=None,
+    unix_user_forzado=None, id_usuario_autorizante=None, numero_fila=None,
+):
+    """Crea en Slurm y en la BD todo lo que genera una solicitud aprobada.
+
+    No hace ``commit``: el llamador agrupa todas las filas en una sola
+    transacción. Los recursos externos se crean antes de escribir la
+    aprobación; si Slurm falla se intenta un rollback best-effort.
+    """
+    resultado = {
+        'ok': False, 'errores': [], 'advertencias': [],
+        'account': '', 'qos': '', 'unix_user': '', 'particion': '',
+        'cpu_limit': 0, 'gpu_limit': 0, 'maxwall': '', 'fairshare': 0,
+    }
+    cfg = get_configuracion()
+    fairshare = _slurm_entero(
+        fairshare if fairshare is not None else cfg.slurm_default_fairshare, 50
+    )
+    cpu_limit = _slurm_entero(
+        cpu_limit if cpu_limit is not None else cfg.slurm_default_cpu, 64
+    )
+    gpu_limit = _slurm_entero(
+        gpu_limit if gpu_limit is not None else cfg.slurm_default_gpu, 2
+    )
+    maxwall = (maxwall or '').strip() or (cfg.slurm_default_maxwall or '07-00:00:00')
+    if not re.fullmatch(
+        r'\d+(?:-\d{1,2}(?::\d{1,2}){0,2})?|\d+(?::\d{1,2}){1,2}', maxwall
+    ):
+        resultado['errores'].append(f'MaxWall inválido: {maxwall}')
+        return resultado
+
+    if fairshare < 0:
+        fairshare = 0
+    cpu_limit = max(1, cpu_limit)
+    gpu_limit = max(0, gpu_limit)
+
+    if particiones is None:
+        particiones = _slurm_particiones_en_vivo()
+    if not particiones:
+        resultado['advertencias'].append(
+            'No se pudo consultar sinfo; se usaron límites por defecto.'
+        )
+    texto = ' '.join(str(v or '') for v in (
+        solicitud.nombre_proyecto, solicitud.asignatura_modulo,
+        solicitud.software_requerido, solicitud.observaciones,
+        solicitud.detalles_mv,
+    ))
+    particion = _elegir_particion_solicitud(
+        texto, particiones, preferencia=particion,
+        advertencias=resultado['advertencias'],
+    )
+    datos_particion = next(
+        (p for p in particiones
+         if (particion and p['name'].lower() == particion.lower())),
+        None,
+    )
+    cpu_pedido, gpu_pedido = cpu_limit, gpu_limit
+    cpu_limit, gpu_limit = _limitar_recursos_particion(
+        datos_particion, cpu_limit, gpu_limit
+    )
+    if datos_particion and (cpu_limit != cpu_pedido or gpu_limit != gpu_pedido):
+        resultado['advertencias'].append(
+            f'Límites ajustados a la partición {particion} '
+            f'({datos_particion.get("cpus", "?")} CPU, '
+            f'{datos_particion.get("gpu", 0)} GPU).'
+        )
+
+    slug_proyecto = _slug(solicitud.nombre_proyecto, max_len=20) or 'proyecto'
+    account = (
+        f'prj{solicitud.id_solicitud}_{slug_proyecto}'[:30].strip('_')
+    )
+    qos = account
+    resultado.update({
+        'account': account, 'qos': qos, 'particion': particion,
+        'cpu_limit': cpu_limit, 'gpu_limit': gpu_limit,
+        'maxwall': maxwall, 'fairshare': fairshare,
+    })
+
+    correo_investigador = _normalizar_correo(correo_investigador)
+    if not correo_investigador:
+        resultado['errores'].append('El solicitante no tiene correo electrónico.')
+        return resultado
+    nombre_investigador = (nombre_investigador or '').strip() or correo_investigador.split('@')[0]
+    rol = (rol or '').strip().upper()
+    if rol not in ROLES_PROYECTO:
+        rol = 'PRINCIPAL'
+
+    investigador = _buscar_investigador_por_correo(correo_investigador)
+    if investigador is None and solicitud.id_usuario_solicitante:
+        investigador = Investigador.query.filter_by(
+            id_usuario=solicitud.id_usuario_solicitante
+        ).first()
+
+    unix_user = (unix_user_forzado or '').strip()
+    if not unix_user and investigador:
+        unix_user = (investigador.unix_user or '').strip()
+    if not unix_user and requiere_acceso:
+        unix_user = _unix_user_unico(
+            nombre_investigador,
+            investigador.id_investigador if investigador else None,
+        )
+    if unix_user:
+        unix_user = _slug(unix_user, max_len=32)
+    if requiere_acceso and not unix_user:
+        resultado['errores'].append('No se pudo generar el usuario Unix.')
+        return resultado
+    resultado['unix_user'] = unix_user if requiere_acceso else ''
+
+    # 0) Investigador: se guarda con SAVEPOINT para no afectar otras filas.
+    try:
+        with db.session.begin_nested():
+            if investigador is None:
+                investigador = Investigador(
+                    nombre_completo=nombre_investigador,
+                    correo_electronico=correo_investigador,
+                    institucion=institucion,
+                    id_usuario=solicitud.id_usuario_solicitante,
+                    unix_user=unix_user or None,
+                )
+                db.session.add(investigador)
+            else:
+                if not investigador.institucion and institucion:
+                    investigador.institucion = institucion
+                if (investigador.id_usuario is None
+                        and solicitud.id_usuario_solicitante):
+                    investigador.id_usuario = solicitud.id_usuario_solicitante
+                if requiere_acceso and not investigador.unix_user:
+                    investigador.unix_user = unix_user
+    except Exception as e:
+        registrar_error(e, contexto='cargar_csv: registrar investigador')
+        resultado['errores'].append(f'No se pudo registrar el investigador: {e}')
+        return resultado
+
+    usuario_creado_ahora = False
+
+    # 1) Usuario Unix (solo con acceso técnico).
+    if requiere_acceso:
+        try:
+            ok, stdout, stderr = _slurm_crear_usuario_unix(unix_user)
+        except Exception as e:
+            registrar_error(e, contexto='cargar_csv: crear usuario Unix')
+            ok, stdout, stderr = False, '', str(e)
+        if not ok:
+            detalle = (stderr or stdout or '').strip() or 'error desconocido'
+            resultado['errores'].append(
+                f'No se pudo crear el usuario Unix {unix_user}: {detalle}'
+            )
+            return resultado
+        usuario_creado_ahora = not any(
+            marca in f'{stdout}\n{stderr}'.lower()
+            for marca in ('ya existía', 'already exists')
+        )
+
+    # 2) Account + QOS + límites.
+    descripcion = solicitud.nombre_proyecto or account
+    if particion:
+        descripcion = f'{descripcion} (partición {particion})'
+    try:
+        ok, errores = _slurm_crear_account(
+            account, descripcion, qos, fairshare,
+            cpu_limit, gpu_limit, maxwall,
+        )
+    except Exception as e:
+        registrar_error(e, contexto='cargar_csv: crear account Slurm')
+        ok, errores = False, [str(e)]
+    if not ok:
+        try:
+            _slurm_rollback(
+                '', '', unix_user if requiere_acceso else '',
+                eliminar_usuario=usuario_creado_ahora,
+            )
+        except Exception:
+            pass
+        resultado['errores'].append(
+            f'Slurm rechazó el account {account}: ' + '; '.join(errores)
+        )
+        return resultado
+
+    # 3) Asociación usuario ↔ account.
+    if requiere_acceso:
+        try:
+            ok, error = _slurm_asociar_usuario(unix_user, account)
+        except Exception as e:
+            registrar_error(e, contexto='cargar_csv: asociar usuario Slurm')
+            ok, error = False, str(e)
+        if not ok:
+            try:
+                _slurm_rollback(
+                    account, qos, unix_user,
+                    eliminar_usuario=usuario_creado_ahora,
+                )
+            except Exception:
+                pass
+            resultado['errores'].append(
+                f'No se pudo asociar {unix_user} al account {account}: {error}'
+            )
+            return resultado
+
+    # 4) Confirmación en BD: aprobación, proyecto y participación.
+    try:
+        with db.session.begin_nested():
+            estado_anterior = solicitud.estado
+            solicitud.estado = 'ACEPTADA'
+            solicitud.usuario_creado = bool(requiere_acceso)
+            solicitud.acceso_nodos = bool(requiere_acceso)
+            solicitud.slurm_unix_user = unix_user if requiere_acceso else None
+            solicitud.slurm_account = account
+            solicitud.slurm_qos = qos
+            solicitud.slurm_creado = True
+            solicitud.slurm_unix_user_creado = usuario_creado_ahora
+            solicitud.slurm_particion = particion or None
+            solicitud.slurm_cpu_limit = cpu_limit
+            solicitud.slurm_gpu_limit = gpu_limit
+            solicitud.slurm_maxwall = maxwall
+            solicitud.slurm_fairshare = fairshare
+
+            aprobacion = SolicitudAprobada(
+                id_solicitud_origen=solicitud.id_solicitud,
+                fecha_aprobacion=datetime.now(),
+                resolucion_numero=(
+                    f'RES-{datetime.now().year}-{solicitud.id_solicitud:03d}'
+                ),
+                estado_aprobacion='PROCESADA',
+            )
+            db.session.add(aprobacion)
+            db.session.flush()
+
+            proyecto = Proyecto(
+                id_solicitud_aprobada=aprobacion.id_solicitud_aprobada,
+                id_administrador_autorizante=id_usuario_autorizante,
+                usuario_sistema_creado=f'usr_{solicitud.id_solicitud}',
+                acceso_nodos_fisicos=bool(requiere_acceso),
+                requiere_maquina_virtual=bool(solicitud.maquina_virtual),
+                observaciones=solicitud.observaciones,
+                slurm_account=account,
+                slurm_qos=qos,
+                slurm_creado=True,
+                slurm_particion=particion or None,
+                slurm_cpu_limit=cpu_limit,
+                slurm_gpu_limit=gpu_limit,
+                slurm_maxwall=maxwall,
+                slurm_fairshare=fairshare,
+            )
+            db.session.add(proyecto)
+            db.session.flush()
+
+            db.session.add(ParticipacionProyecto(
+                id_proyecto=proyecto.id_proyecto,
+                id_investigador=investigador.id_investigador,
+                rol_en_proyecto=rol,
+                requiere_acceso_cluster=bool(requiere_acceso),
+                estado_acceso='ACTIVO' if requiere_acceso else 'PENDIENTE',
+            ))
+
+            if solicitud.id_usuario_solicitante:
+                db.session.add(Notificacion(
+                    id_usuario_destino=solicitud.id_usuario_solicitante,
+                    mensaje=(
+                        f"Tu solicitud para '{solicitud.nombre_proyecto}' fue "
+                        'importada y aprobada; el proyecto ya está creado.'
+                    ),
+                    tipo='ESTADO',
+                ))
+
+            observacion = (
+                f'Solicitud importada desde CSV y aprobada automáticamente. '
+                f'Account: {account}; QOS: {qos}; '
+                f'Partición: {particion or "sin detectar"}; '
+                f'Usuario Unix: {unix_user if requiere_acceso else "sin acceso"}'
+            )
+            if numero_fila:
+                observacion = f'Fila {numero_fila}. ' + observacion
+            registrar_historial(
+                id_solicitud=solicitud.id_solicitud,
+                estado_anterior=estado_anterior,
+                estado_nuevo='ACEPTADA',
+                id_usuario=id_usuario_autorizante,
+                observacion=observacion,
+            )
+    except Exception as e:
+        registrar_error(e, contexto='cargar_csv: guardar aprobación en la BD')
+        resultado['errores'].append(
+            f'Slurm quedó configurado (account {account}, qos {qos}) pero '
+            f'falló la actualización de la BD: {e}'
+        )
+        return resultado
+
+    resultado['ok'] = True
+    return resultado
+
+
 @app.route('/solicitud/<int:id>/aceptar', methods=['POST'])
 def aceptar_solicitud(id):
     if 'user_id' not in session or not session.get('is_admin'):
@@ -3751,6 +4210,7 @@ def proyectos():
     user_id = session.get('user_id')
     user = db.session.get(Usuario, user_id)
     is_admin = bool(user and user.es_administrador)
+    cfg = get_configuracion()
 
     # ── 1. OBTENER DATOS DEL CLÚSTER (Jerarquía estricta) ──────────
     # Prioridad: Snapshot (agrupado) > SSH en vivo > Estático
@@ -3946,6 +4406,26 @@ def proyectos():
             'id': s.id_solicitud, 'id_proyecto': p.id_proyecto,
             'nombre': s.nombre_proyecto, 'investigador': investigador,
             'acct': acct, 'slurm_account': p.slurm_account or '',
+            'slurm_qos': p.slurm_qos or s.slurm_qos or f'qos_{acct}',
+            'slurm_particion': (
+                p.slurm_particion or s.slurm_particion or '—'
+            ),
+            'cpu_lim': (
+                p.slurm_cpu_limit if p.slurm_cpu_limit is not None
+                else (cfg.slurm_default_cpu if cfg else 64) or 64
+            ),
+            'gpu_lim': (
+                p.slurm_gpu_limit if p.slurm_gpu_limit is not None
+                else (cfg.slurm_default_gpu if cfg else 2) or 0
+            ),
+            'maxwall': (
+                p.slurm_maxwall or (cfg.slurm_default_maxwall if cfg else None)
+                or '07-00:00:00'
+            ),
+            'share': (
+                p.slurm_fairshare if p.slurm_fairshare is not None
+                else (cfg.slurm_default_fairshare if cfg else 50) or 50
+            ),
             'unix_user': username, 'job': job_de_proyecto(s.nombre_proyecto),
             'origen_consumo': fuente, 'recursos': s.detalles_mv or 'Recursos asignados',
             'estado': estado_mostrar,
@@ -5856,6 +6336,11 @@ COLUMNAS_CSV_SOLICITUDES = [
     'software_requerido', 'fecha_inicio', 'fecha_finalizacion_estimada',
     'fecha_solicitud', 'estado', 'observaciones', 'acceso_nodos',
     'maquina_virtual', 'autorizado_por', 'detalles_mv',
+    # Opcionales: permiten controlar el aprovisionamiento Slurm sin tocar
+    # el código. Si se omiten se infieren de sinfo y de la configuración.
+    'requiere_acceso_cluster', 'rol_solicitante', 'slurm_particion',
+    'slurm_cpu', 'slurm_gpu', 'slurm_maxwall', 'slurm_fairshare',
+    'slurm_usuario_unix',
 ]
 
 _CSV_COLUMNAS_OBLIGATORIAS = {
@@ -5905,6 +6390,30 @@ def _csv_booleano(valor):
     raise ValueError(f'booleano "{valor}" no válido (use SÍ/NO o TRUE/FALSE)')
 
 
+def _csv_entero(valor, columna, defecto=None):
+    texto = (valor or '').strip()
+    if not texto:
+        return defecto
+    try:
+        numero = int(texto)
+    except (TypeError, ValueError):
+        raise ValueError(f'{columna} debe ser un número entero')
+    if numero < 0:
+        raise ValueError(f'{columna} no puede ser negativo')
+    return numero
+
+
+def _csv_maxwall(valor):
+    texto = (valor or '').strip()
+    if not texto:
+        return None
+    if not re.fullmatch(
+        r'\d+(?:-\d{1,2}(?::\d{1,2}){0,2})?|\d+(?::\d{1,2}){1,2}', texto
+    ):
+        raise ValueError(f'{texto} no es un MaxWall válido (ej. 07-00:00:00)')
+    return texto
+
+
 def _csv_estado(valor):
     texto = (valor or '').strip().upper()
     if not texto:
@@ -5930,7 +6439,14 @@ def cargar_csv():
         return redirect(url_for('index'))
 
     unread_count, unread_notifs = get_unread_notifications(session.get('user_id'))
-    resultado = {'insertadas': 0, 'omitidas': 0, 'errores': []}
+    resultado = {
+        'insertadas': 0, 'omitidas': 0, 'errores': [], 'advertencias': [],
+        'slurm_creados': 0, 'slurm_fallidos': 0,
+    }
+    crear_slurm = _booleano_formulario(
+        request.form.get('crear_slurm'), defecto=True
+    ) if request.method == 'POST' else False
+    particiones = []
 
     if request.method == 'POST':
         archivo = request.files.get('csv_file')
@@ -5959,6 +6475,14 @@ def cargar_csv():
                         'faltan columnas obligatorias: ' + ', '.join(faltan)
                     )
 
+                if crear_slurm:
+                    particiones = _slurm_particiones_en_vivo()
+                    if not particiones:
+                        resultado['advertencias'].append(
+                            'No se detectaron particiones con sinfo; se usarán '
+                            'los valores por defecto de la configuración.'
+                        )
+
                 claves_existentes = {
                     (
                         (s.nombre_proyecto or '').strip().lower(),
@@ -5968,6 +6492,7 @@ def cargar_csv():
                     for s in Solicitud.query.all()
                 }
                 nuevas = []
+                opciones_slurm = []
 
                 for numero, fila in enumerate(lector, start=2):
                     if not isinstance(fila, dict):
@@ -5981,6 +6506,7 @@ def cargar_csv():
                         continue
 
                     try:
+                        solicitud = None
                         nombre_proyecto = (fila.get('nombre_proyecto') or '').strip()
                         if not nombre_proyecto:
                             raise ValueError('falta nombre_proyecto')
@@ -6023,7 +6549,10 @@ def cargar_csv():
                             continue
                         claves_existentes.add(clave)
 
-                        nuevas.append(Solicitud(
+                        estado = _csv_estado(fila.get('estado'))
+                        acceso_nodos = _csv_booleano(fila.get('acceso_nodos'))
+                        maquina_virtual = _csv_booleano(fila.get('maquina_virtual'))
+                        solicitud = Solicitud(
                             id_usuario_solicitante=id_solicitante,
                             facultad=fila.get('facultad') or None,
                             carrera=fila.get('carrera') or None,
@@ -6037,26 +6566,123 @@ def cargar_csv():
                             fecha_solicitud=fecha_solicitud,
                             nombre_solicitante=nombre_solicitante,
                             correo_solicitante=correo,
-                            estado=_csv_estado(fila.get('estado')),
-                            acceso_nodos=_csv_booleano(fila.get('acceso_nodos')),
-                            maquina_virtual=_csv_booleano(fila.get('maquina_virtual')),
+                            estado=estado,
+                            acceso_nodos=acceso_nodos,
+                            maquina_virtual=maquina_virtual,
                             detalles_mv=fila.get('detalles_mv') or None,
                             autorizado_por=fila.get('autorizado_por') or None,
-                        ))
+                        )
+                        nuevas.append(solicitud)
+
+                        # Por compatibilidad con CSV antiguos, el acceso al
+                        # clúster se infiere de acceso_nodos si no viene la
+                        # columna explícita.
+                        requiere_acceso = acceso_nodos
+                        if str(fila.get('requiere_acceso_cluster') or '').strip():
+                            requiere_acceso = _csv_booleano(
+                                fila.get('requiere_acceso_cluster')
+                            )
+                        opciones_slurm.append({
+                            'numero': numero,
+                            'solicitud': solicitud,
+                            'nombre_investigador': nombre_solicitante,
+                            'correo_investigador': correo,
+                            'institucion': (fila.get('facultad') or '').strip() or None,
+                            'rol': _rol_desde_formulario(fila.get('rol_solicitante')),
+                            'requiere_acceso': requiere_acceso,
+                            'particion': (fila.get('slurm_particion') or '').strip(),
+                            'cpu_limit': _csv_entero(fila.get('slurm_cpu'), 'slurm_cpu'),
+                            'gpu_limit': _csv_entero(fila.get('slurm_gpu'), 'slurm_gpu'),
+                            'maxwall': _csv_maxwall(fila.get('slurm_maxwall')),
+                            'fairshare': _csv_entero(
+                                fila.get('slurm_fairshare'), 'slurm_fairshare'
+                            ),
+                            'unix_user_forzado': (
+                                fila.get('slurm_usuario_unix') or ''
+                            ).strip(),
+                        })
                     except ValueError as e:
                         resultado['errores'].append(f'Fila {numero}: {e}')
+                        # Si el error ocurrió después de append, se descarta.
+                        if nuevas and nuevas[-1] is solicitud:
+                            nuevas.pop()
+                            opciones_slurm.pop()
 
                 if nuevas:
                     db.session.add_all(nuevas)
                     db.session.flush()
-                    for solicitud in nuevas:
-                        registrar_historial(
-                            id_solicitud=solicitud.id_solicitud,
-                            estado_anterior=None,
-                            estado_nuevo=solicitud.estado,
-                            id_usuario=session.get('user_id'),
-                            observacion='Solicitud importada desde CSV',
-                        )
+                    for opciones in opciones_slurm:
+                        solicitud = opciones['solicitud']
+                        if crear_slurm and solicitud.estado == 'ACEPTADA':
+                            try:
+                                aprovisionamiento = _aprovisionar_solicitud_csv(
+                                    solicitud,
+                                    nombre_investigador=(
+                                        opciones['nombre_investigador']
+                                    ),
+                                    correo_investigador=(
+                                        opciones['correo_investigador']
+                                    ),
+                                    institucion=opciones['institucion'],
+                                    rol=opciones['rol'],
+                                    requiere_acceso=opciones['requiere_acceso'],
+                                    cpu_limit=opciones['cpu_limit'],
+                                    gpu_limit=opciones['gpu_limit'],
+                                    maxwall=opciones['maxwall'],
+                                    fairshare=opciones['fairshare'],
+                                    particion=opciones['particion'],
+                                    particiones=particiones,
+                                    unix_user_forzado=(
+                                        opciones['unix_user_forzado']
+                                    ),
+                                    id_usuario_autorizante=session.get('user_id'),
+                                    numero_fila=opciones['numero'],
+                                )
+                            except Exception as e:
+                                registrar_error(
+                                    e,
+                                    contexto='cargar_csv: aprovisionar Slurm',
+                                )
+                                aprovisionamiento = {
+                                    'ok': False,
+                                    'errores': [str(e)],
+                                    'advertencias': [],
+                                }
+                            if aprovisionamiento['ok']:
+                                resultado['slurm_creados'] += 1
+                                resultado['advertencias'].extend(
+                                    f"Fila {opciones['numero']}: {a}"
+                                    for a in aprovisionamiento['advertencias']
+                                )
+                                continue
+
+                            resultado['slurm_fallidos'] += 1
+                            detalle = '; '.join(aprovisionamiento['errores'])
+                            resultado['errores'].append(
+                                f"Fila {opciones['numero']}: Slurm no "
+                                f'configurado: {detalle}. La solicitud quedó '
+                                'PENDIENTE para reintentar.'
+                            )
+                            solicitud.estado = 'PENDIENTE'
+                            registrar_historial(
+                                id_solicitud=solicitud.id_solicitud,
+                                estado_anterior='ACEPTADA',
+                                estado_nuevo='PENDIENTE',
+                                id_usuario=session.get('user_id'),
+                                observacion=(
+                                    f"Fila {opciones['numero']}: falló el "
+                                    'aprovisionamiento Slurm durante la '
+                                    'importación CSV.'
+                                ),
+                            )
+                        else:
+                            registrar_historial(
+                                id_solicitud=solicitud.id_solicitud,
+                                estado_anterior=None,
+                                estado_nuevo=solicitud.estado,
+                                id_usuario=session.get('user_id'),
+                                observacion='Solicitud importada desde CSV',
+                            )
                     db.session.commit()
                     resultado['insertadas'] = len(nuevas)
                 elif not resultado['errores'] and not resultado['omitidas']:
@@ -6078,6 +6704,12 @@ def cargar_csv():
             f"{len(resultado['errores'])} errores.",
             categoria,
         )
+        if crear_slurm:
+            flash(
+                f"Slurm: {resultado['slurm_creados']} accounts creados, "
+                f"{resultado['slurm_fallidos']} fallidos.",
+                'success' if not resultado['slurm_fallidos'] else 'warning',
+            )
         unread_count, unread_notifs = get_unread_notifications(session.get('user_id'))
         return render_template('cargar_csv.html', resultado=resultado,
                                unread_count=unread_count, unread_notifs=unread_notifs)
@@ -6095,8 +6727,34 @@ def exportar_csv():
 
     columnas = COLUMNAS_CSV_SOLICITUDES
 
+    equivalentes = {
+        'requiere_acceso_cluster': 'acceso_nodos',
+        'rol_solicitante': None,
+        'slurm_particion': 'slurm_particion',
+        'slurm_cpu': 'slurm_cpu_limit',
+        'slurm_gpu': 'slurm_gpu_limit',
+        'slurm_maxwall': 'slurm_maxwall',
+        'slurm_fairshare': 'slurm_fairshare',
+        'slurm_usuario_unix': 'slurm_unix_user',
+    }
+
     def valor_csv(solicitud, columna):
-        valor = getattr(solicitud, columna)
+        atributo = equivalentes.get(columna, columna)
+        if columna == 'rol_solicitante':
+            participacion = ParticipacionProyecto.query.join(
+                Proyecto,
+                ParticipacionProyecto.id_proyecto == Proyecto.id_proyecto,
+            ).join(
+                SolicitudAprobada,
+                Proyecto.id_solicitud_aprobada == (
+                    SolicitudAprobada.id_solicitud_aprobada
+                ),
+            ).filter(
+                SolicitudAprobada.id_solicitud_origen == solicitud.id_solicitud
+            ).first()
+            valor = participacion.rol_en_proyecto if participacion else 'PRINCIPAL'
+        else:
+            valor = getattr(solicitud, atributo)
         if valor is None:
             return ''
         if isinstance(valor, bool):
@@ -6153,11 +6811,21 @@ def run_migrations():
                         ('slurm_qos', 'VARCHAR(100)'),
                         ('slurm_creado', 'BOOLEAN DEFAULT 0'),
                         ('slurm_unix_user_creado', 'BOOLEAN DEFAULT 0'),
+                        ('slurm_particion', 'VARCHAR(100)'),
+                        ('slurm_cpu_limit', 'INTEGER'),
+                        ('slurm_gpu_limit', 'INTEGER'),
+                        ('slurm_maxwall', 'VARCHAR(20)'),
+                        ('slurm_fairshare', 'INTEGER'),
                     ),
                     'proyectos': (
                         ('slurm_account', 'VARCHAR(100)'),
                         ('slurm_qos', 'VARCHAR(100)'),
                         ('slurm_creado', 'BOOLEAN DEFAULT 0'),
+                        ('slurm_particion', 'VARCHAR(100)'),
+                        ('slurm_cpu_limit', 'INTEGER'),
+                        ('slurm_gpu_limit', 'INTEGER'),
+                        ('slurm_maxwall', 'VARCHAR(20)'),
+                        ('slurm_fairshare', 'INTEGER'),
                     ),
                 }
                 for tabla, columnas in columnas_sqlite.items():
@@ -6262,6 +6930,16 @@ def run_migrations():
                 "ALTER TABLE solicitudes "
                 "ADD COLUMN IF NOT EXISTS slurm_unix_user_creado BOOLEAN DEFAULT false"
             ))
+            for columna, tipo in (
+                ('slurm_particion', 'VARCHAR(100)'),
+                ('slurm_cpu_limit', 'INTEGER'),
+                ('slurm_gpu_limit', 'INTEGER'),
+                ('slurm_maxwall', 'VARCHAR(20)'),
+                ('slurm_fairshare', 'INTEGER'),
+            ):
+                db.session.execute(db.text(
+                    f'ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS {columna} {tipo}'
+                ))
 
             # ── Investigadores y participación en proyectos ─────────────
             db.session.execute(db.text(
@@ -6276,6 +6954,16 @@ def run_migrations():
                 "ALTER TABLE proyectos "
                 "ADD COLUMN IF NOT EXISTS slurm_creado BOOLEAN DEFAULT false"
             ))
+            for columna, tipo in (
+                ('slurm_particion', 'VARCHAR(100)'),
+                ('slurm_cpu_limit', 'INTEGER'),
+                ('slurm_gpu_limit', 'INTEGER'),
+                ('slurm_maxwall', 'VARCHAR(20)'),
+                ('slurm_fairshare', 'INTEGER'),
+            ):
+                db.session.execute(db.text(
+                    f'ALTER TABLE proyectos ADD COLUMN IF NOT EXISTS {columna} {tipo}'
+                ))
 
             db.session.execute(db.text("""
                 CREATE TABLE IF NOT EXISTS investigadores (

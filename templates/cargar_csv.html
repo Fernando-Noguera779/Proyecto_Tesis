@@ -104,6 +104,30 @@
                     </div>
                 </div>
             </div>
+            <div class="row g-3 mt-1">
+                <div class="col-md-6">
+                    <div class="result-card success p-3 glass-card">
+                        <p class="x-small text-muted mb-0">Accounts Slurm creados</p>
+                        <p class="fw-bold mb-0" style="font-size:1.5rem;color:#10b981">{{ resultado.slurm_creados|default(0) }}</p>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="result-card danger p-3 glass-card">
+                        <p class="x-small text-muted mb-0">Aprovisionamientos fallidos</p>
+                        <p class="fw-bold mb-0" style="font-size:1.5rem;color:#ef4444">{{ resultado.slurm_fallidos|default(0) }}</p>
+                    </div>
+                </div>
+            </div>
+            {% if resultado.advertencias %}
+            <div class="alert alert-warning py-2 px-3 small mt-3 mb-0">
+                <i class="fas fa-info-circle me-1"></i>
+                <ul class="mb-0">
+                {% for aviso in resultado.advertencias %}
+                    <li>{{ aviso }}</li>
+                {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
             {% if resultado.errores %}
             <div class="mt-3">
                 <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#detalleErrores">
@@ -150,6 +174,21 @@
                     </div>
                     <span class="x-small text-muted">Solo archivos .csv — UTF-8</span>
                 </div>
+
+                <div class="form-check form-switch mt-3">
+                    <input class="form-check-input" type="checkbox" name="crear_slurm"
+                           id="crearSlurm" checked>
+                    <input type="hidden" name="crear_slurm" value="">
+                    <label class="form-check-label small fw-bold" for="crearSlurm">
+                        <i class="fas fa-server me-1 text-primary"></i>
+                        Crear recursos Slurm para las solicitudes <code>ACEPTADA</code>
+                    </label>
+                    <div class="x-small text-muted ms-4">
+                        Detecta particiones con <code>sinfo</code> y crea account, QOS,
+                        usuario Unix, proyecto y participación. Si Slurm falla, la fila
+                        queda <code>PENDIENTE</code> para reintentar.
+                    </div>
+                </div>
             </form>
         </div>
 
@@ -175,11 +214,19 @@
                 <span class="col-example">maquina_virtual</span>
                 <span class="col-example">autorizado_por</span>
                 <span class="col-example">detalles_mv</span>
+                <span class="col-example">requiere_acceso_cluster</span>
+                <span class="col-example">rol_solicitante</span>
+                <span class="col-example">slurm_particion</span>
+                <span class="col-example">slurm_cpu</span>
+                <span class="col-example">slurm_gpu</span>
+                <span class="col-example">slurm_maxwall</span>
+                <span class="col-example">slurm_fairshare</span>
+                <span class="col-example">slurm_usuario_unix</span>
             </div>
             <div class="row g-3 small">
                 <div class="col-md-6">
                     <p class="fw-bold mb-1">📅 Fechas</p>
-                    <p class="text-muted mb-0">Formato: <code>DD/MM/YYYY</code> o <code>YYYY-MM-DD</code></p>
+                    <p class="text-muted mb-0">Formato: <code>DD/MM/YYYY</code>, <code>YYYY-MM-DD</code> o <code>YYYY-MM-DDTHH:MM:SS</code></p>
                 </div>
                 <div class="col-md-6">
                     <p class="fw-bold mb-1">✅ Booleanos</p>
@@ -192,6 +239,19 @@
                 <div class="col-md-6">
                     <p class="fw-bold mb-1">👤 Solicitante</p>
                     <p class="text-muted mb-0">Si <code>correo_solicitante</code> coincide con un usuario registrado, se vincula automáticamente.</p>
+                </div>
+                <div class="col-md-12">
+                    <p class="fw-bold mb-1">🖥️ Slurm (columnas opcionales)</p>
+                    <p class="text-muted mb-0">
+                        <code>slurm_particion</code> fuerza una partición detectada por
+                        <code>sinfo</code> (por ejemplo <code>normal</code>, <code>cpu</code>,
+                        <code>c1</code> o <code>c2</code>). Si se omite, se elige según el
+                        texto de la solicitud y la topología real. <code>slurm_cpu</code>,
+                        <code>slurm_gpu</code>, <code>slurm_maxwall</code> y
+                        <code>slurm_fairshare</code> se limitan a lo disponible en la
+                        partición. <code>requiere_acceso_cluster</code> controla la creación
+                        del usuario Unix; por defecto sigue a <code>acceso_nodos</code>.
+                    </p>
                 </div>
             </div>
         </div>

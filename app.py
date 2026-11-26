@@ -2131,104 +2131,182 @@ def _slurm_usuarios_desde_jobs(jobs):
     return out
 
 
+def _slurm_usuario_existente(texto):
+    bajo = (texto or '').lower()
+    return any(marca in bajo for marca in (
+        'already exists', 'ya existe', 'user exists', 'ya estaba creado'
+    ))
+
+
+def _usuario_unix_creado_ahora(stdout, stderr):
+    """Indica si el usuario lo creó esta operación (para el rollback)."""
+    texto = f'{stdout}\n{stderr}'.lower()
+    if 'creado_ahora' in texto:
+        return True
+    return not any(marca in texto for marca in (
+        'ya existía', 'ya estaba', 'already exists', 'user exists'
+    ))
+
+
 def _slurm_crear_usuario_unix(unix_user):
-    """Crea el usuario Unix en el host y en el contenedor slurmctld."""
-    # ── 1. Crear en el HOST ─────────────────────────────────────
-    useradd_bin = None
-    for path in ('/usr/sbin/useradd', '/sbin/useradd', '/usr/bin/useradd'):
-        if os.path.exists(path):
-            useradd_bin = path
-            break
-    if not useradd_bin:
-        return False, '', 'useradd no encontrado en /usr/sbin, /sbin ni /usr/bin'
+    """Crea el usuario Unix en slurmctld; el host se intenta sin bloquear.
 
-    cmd = ['/usr/bin/sudo', '-n', useradd_bin, '-m', '-s', '/bin/bash', unix_user]
-    try:
-        resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        stdout = (resultado.stdout or '').strip()
-        stderr = (resultado.stderr or '').strip()
+    Cuando Flask corre dentro de un contenedor con ``no_new_privileges``,
+    ``sudo useradd`` falla en el host aunque Docker sí puede crear el usuario
+    dentro de slurmctld. Por eso el contenedor es la fuente de verdad y el
+    resultado del host solo se reporta como informativo.
+    """
+    mensajes = []
 
-        if resultado.returncode != 0:
-            if 'already exists' in stderr.lower() or 'ya existe' in stderr.lower():
-                stdout, stderr = '', 'ya existía (host)'
-            elif 'a password is required' in stderr.lower():
-                return False, stdout, (
-                    'sudo requiere contraseña. Agregá NOPASSWD para /usr/sbin/useradd'
-                )
+    # ── 1. HOST (best-effort; nunca impide el aprovisionamiento) ───
+    useradd_bin = next(
+        (p for p in ('/usr/sbin/useradd', '/sbin/useradd', '/usr/bin/useradd')
+         if os.path.exists(p)),
+        None,
+    )
+    if useradd_bin and os.path.exists('/usr/bin/sudo'):
+        cmd = ['/usr/bin/sudo', '-n', useradd_bin,
+               '-m', '-s', '/bin/bash', unix_user]
+        try:
+            resultado = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=15
+            )
+            detalle = (
+                f'{resultado.stdout or ""}\n{resultado.stderr or ""}'
+            ).strip()
+            if resultado.returncode == 0:
+                mensajes.append('host: usuario creado')
+            elif _slurm_usuario_existente(detalle):
+                mensajes.append('host: el usuario ya estaba creado')
             else:
-                return False, stdout, stderr or f'useradd host falló (código {resultado.returncode})'
-    except FileNotFoundError as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: useradd host no encontrado')
-        return False, '', f'{useradd_bin} no encontrado'
-    except subprocess.TimeoutExpired as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: timeout host')
-        return False, '', 'useradd host excedió el timeout'
-    except Exception as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: host')
-        return False, '', str(e)
+                # Se conserva el motivo pero sin disparar el detector de
+                # "usuario existente" en el contenedor.
+                detalle = detalle.replace('already exists', 'ya estaba')
+                mensajes.append(f'host (informativo): {detalle}')
+        except Exception as e:
+            mensajes.append(f'host (informativo): {e}')
+    else:
+        mensajes.append('host (informativo): sudo/useradd no disponible')
 
-    # ── 2. Crear también en el CONTENEDOR slurmctld ─────────────
+    # ── 2. CONTENEDOR slurmctld (fuente de verdad) ────────────────
     try:
         cfg = get_configuracion()
         container = (cfg.slurm_container if cfg else None) or 'slurmctld'
     except Exception:
         container = 'slurmctld'
 
-    # Ruta absoluta a docker: bajo systemd el PATH puede no incluir /usr/bin.
     docker_bin = next(
         (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
          if os.path.exists(p)),
         None,
     )
     if not docker_bin:
-        return False, '', 'docker no encontrado en /usr/bin, /usr/local/bin ni /bin'
+        return False, '\n'.join(mensajes), (
+            'docker no encontrado en /usr/bin, /usr/local/bin ni /bin'
+        )
 
-    container_cmd = [docker_bin, 'exec', container,
-                     '/usr/sbin/useradd', '-m', '-s', '/bin/bash', unix_user]
-    try:
-        r = subprocess.run(container_cmd, capture_output=True, text=True, timeout=15)
-        if r.returncode != 0:
-            err = (r.stderr or '').strip()
-            if 'already exists' in err.lower() or 'ya existe' in err.lower():
-                pass  # OK, ya existía en el contenedor
-            else:
-                return False, '', f'useradd contenedor falló: {err or r.returncode}'
-    except Exception as e:
-        registrar_error(e, contexto='_slurm_crear_usuario_unix: contenedor')
-        return False, '', f'useradd contenedor falló: {e}'
+    ultimo_error = ''
+    for useradd_path in ('/usr/sbin/useradd', '/usr/bin/useradd'):
+        comando = [
+            docker_bin, 'exec', '-u', 'root', container,
+            useradd_path, '-m', '-s', '/bin/bash', unix_user,
+        ]
+        try:
+            r = subprocess.run(
+                comando, capture_output=True, text=True, timeout=15
+            )
+            salida = (f'{r.stdout or ""}\n{r.stderr or ""}').strip()
+            if r.returncode == 0:
+                mensajes.append('CREADO_AHORA: usuario creado en slurmctld')
+                return True, '\n'.join(mensajes), ''
+            if _slurm_usuario_existente(salida):
+                mensajes.append('slurmctld: el usuario ya estaba creado')
+                return True, '\n'.join(mensajes), ''
+            ultimo_error = salida or f'código {r.returncode}'
+        except Exception as e:
+            registrar_error(e, contexto='_slurm_crear_usuario_unix: contenedor')
+            ultimo_error = str(e)
 
-    return True, stdout, stderr or ''
+    registrar_error(
+        RuntimeError(ultimo_error),
+        contexto='_slurm_crear_usuario_unix: crear usuario en slurmctld',
+    )
+    return False, '\n'.join(mensajes), (
+        f'useradd en slurmctld falló: {ultimo_error}'
+    )
+
+
 def _slurm_eliminar_usuario_unix(unix_user):
-    """Elimina el usuario Unix del host (rollback). No falla si no existe."""
-    userdel_bin = None
-    for path in ('/usr/sbin/userdel', '/sbin/userdel', '/usr/bin/userdel'):
-        if os.path.exists(path):
-            userdel_bin = path
-            break
-    if not userdel_bin:
-        return False, 'userdel no encontrado en /usr/sbin, /sbin ni /usr/bin'
+    """Elimina el usuario de slurmctld y, si puede, del host (rollback)."""
+    mensajes = []
 
-    cmd = ['/usr/bin/sudo', '-n', userdel_bin, '-r', unix_user]
+    userdel_bin = next(
+        (p for p in ('/usr/sbin/userdel', '/sbin/userdel', '/usr/bin/userdel')
+         if os.path.exists(p)),
+        None,
+    )
+    if userdel_bin and os.path.exists('/usr/bin/sudo'):
+        try:
+            resultado = subprocess.run(
+                ['/usr/bin/sudo', '-n', userdel_bin, '-r', unix_user],
+                capture_output=True, text=True, timeout=15,
+            )
+            detalle = (
+                f'{resultado.stdout or ""}\n{resultado.stderr or ""}'
+            ).strip()
+            if resultado.returncode == 0:
+                mensajes.append('host: usuario eliminado')
+            elif 'does not exist' in detalle.lower() or 'no existe' in detalle.lower():
+                mensajes.append('host: el usuario no existía')
+            else:
+                mensajes.append(f'host (informativo): {detalle}')
+        except Exception as e:
+            mensajes.append(f'host (informativo): {e}')
+    else:
+        mensajes.append('host (informativo): sudo/userdel no disponible')
+
     try:
-        resultado = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        stdout = (resultado.stdout or '').strip()
-        stderr = (resultado.stderr or '').strip()
-        if resultado.returncode == 0:
-            return True, ''
-        texto = f'{stdout}\n{stderr}'.lower()
-        if ('does not exist' in texto or 'no such user' in texto
-                or 'not found' in texto or 'no existe' in texto):
-            return True, 'no existía'
-        return False, stderr or stdout or f'userdel falló (código {resultado.returncode})'
-    except FileNotFoundError as e:
-        registrar_error(e, contexto='_slurm_eliminar_usuario_unix: userdel no encontrado')
-        return False, f'{userdel_bin} no encontrado'
-    except subprocess.TimeoutExpired as e:
-        registrar_error(e, contexto='_slurm_eliminar_usuario_unix: timeout de 15s')
-        return False, 'userdel excedió el timeout de 15s'
-    except Exception as e:
-        registrar_error(e, contexto='_slurm_eliminar_usuario_unix: eliminar usuario Unix')
-        return False, str(e)
+        cfg = get_configuracion()
+        container = (cfg.slurm_container if cfg else None) or 'slurmctld'
+    except Exception:
+        container = 'slurmctld'
+
+    docker_bin = next(
+        (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
+         if os.path.exists(p)),
+        None,
+    )
+    if not docker_bin:
+        return False, '\n'.join(mensajes) or 'docker no encontrado'
+
+    ultimo_error = ''
+    for userdel_path in ('/usr/sbin/userdel', '/usr/bin/userdel'):
+        comando = [
+            docker_bin, 'exec', '-u', 'root', container,
+            userdel_path, '-r', unix_user,
+        ]
+        try:
+            r = subprocess.run(
+                comando, capture_output=True, text=True, timeout=15
+            )
+            salida = (f'{r.stdout or ""}\n{r.stderr or ""}').strip()
+            if r.returncode == 0:
+                return True, '\n'.join(mensajes)
+            if any(m in salida.lower() for m in (
+                'does not exist', 'no such user', 'not found', 'no existe'
+            )):
+                return True, '\n'.join(mensajes) or 'no existía'
+            ultimo_error = salida or f'código {r.returncode}'
+        except Exception as e:
+            registrar_error(e, contexto='_slurm_eliminar_usuario_unix: contenedor')
+            ultimo_error = str(e)
+
+    registrar_error(
+        RuntimeError(ultimo_error),
+        contexto='_slurm_eliminar_usuario_unix: eliminar usuario en slurmctld',
+    )
+    return False, '\n'.join(mensajes), f'userdel en slurmctld falló: {ultimo_error}'
+
 
 def _slurm_crear_account(account, descripcion, qos, fairshare, cpu_limit, gpu_limit, maxwall):
     """Crea el Account, su QOS, la asociación y los límites en Slurm.
@@ -2733,10 +2811,7 @@ def _aprovisionar_solicitud_csv(
                 f'No se pudo crear el usuario Unix {unix_user}: {detalle}'
             )
             return resultado
-        usuario_creado_ahora = not any(
-            marca in f'{stdout}\n{stderr}'.lower()
-            for marca in ('ya existía', 'already exists')
-        )
+        usuario_creado_ahora = _usuario_unix_creado_ahora(stdout, stderr)
 
     # 2) Account + QOS + límites.
     descripcion = solicitud.nombre_proyecto or account
@@ -2980,10 +3055,7 @@ def aceptar_solicitud(id):
             detalle = (stderr or stdout or '').strip() or 'error desconocido'
             flash(f'No se pudo crear el usuario Unix {unix_user}: {detalle}', 'danger')
             return redirect(url_for('dashboard'))
-        usuario_creado_ahora = not any(
-            marca in f'{stdout}\n{stderr}'.lower()
-            for marca in ('ya existía', 'already exists')
-        )
+        usuario_creado_ahora = _usuario_unix_creado_ahora(stdout, stderr)
 
     # 2) Crear el Account del proyecto (siempre, con o sin acceso técnico).
     ok, errores = _slurm_crear_account(
@@ -3369,10 +3441,7 @@ def agregar_investigador_proyecto(id_proyecto):
             )
             return redirect(url_for('proyectos'))
 
-        usuario_creado_ahora = not any(
-            marca in f'{stdout}\n{stderr}'.lower()
-            for marca in ('ya existía', 'already exists')
-        )
+        usuario_creado_ahora = _usuario_unix_creado_ahora(stdout, stderr)
 
         ok, error = _slurm_asociar_usuario(unix_user, account)
         if not ok:

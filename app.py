@@ -2003,22 +2003,30 @@ def _slurm_consumo_en_vivo(jobs, dias=90):
         })
 
     if sreport_ok:
-        # Formato por defecto: Account|Login|Proper|Used (Used en horas con -t hours).
+        # Formato típico (--parsable2): Cluster|Account|Login|Proper|Used|Energy
+        # Algunas versiones omiten Cluster: Account|Login|Proper|Used.
         for linea in (salida or '').splitlines():
             campos = [c.strip() for c in linea.split('|')]
             if len(campos) < 4:
                 continue
-            account = campos[0]
+            if campos[0].lower() in ('cluster', 'account'):
+                continue
+            if len(campos) >= 5:
+                # Cluster|Account|Login|Proper|Used...
+                account, login, used_idx = campos[1], campos[2], 4
+            else:
+                # Account|Login|Proper|Used
+                account, login, used_idx = campos[0], campos[1], 3
             if not account or account.lower() == 'account':
                 continue
             try:
-                usado = float(campos[3])
-            except (TypeError, ValueError):
+                usado = float(campos[used_idx])
+            except (TypeError, ValueError, IndexError):
                 continue
             d = _acct(account)
             d['cpu_h'] += usado
-            if campos[1]:
-                d['users'].add(campos[1])
+            if login:
+                d['users'].add(login)
 
     # Complemento con sacct: jobs, GPU-h, memoria (no disponible en el reporte)
     for j in jobs or []:

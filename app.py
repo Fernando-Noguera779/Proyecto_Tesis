@@ -15,6 +15,7 @@ from flask_bcrypt import Bcrypt
 from datetime import datetime, timedelta
 import os
 import sys
+import shutil
 import subprocess
 import threading
 import shlex
@@ -1646,11 +1647,11 @@ def _slurm_sacctmgr(args_lista):
         container = 'slurmctld'
 
     # Detectar docker en el host
-    docker_bin = None
-    for path in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker'):
-        if os.path.exists(path):
-            docker_bin = path
-            break
+    docker_bin = next(
+        (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
+         if os.path.exists(p)),
+        shutil.which('docker'),
+    )
     if not docker_bin:
         return False, '', 'docker no encontrado en el host'
 
@@ -1707,6 +1708,7 @@ def _slurm_sacctmgr(args_lista):
 _SLURM_LIVE_CACHE_TTL = 30
 _slurm_live_cache = {}
 _slurm_live_cache_lock = threading.Lock()
+_slurm_particiones_last_error = ''
 
 
 def _slurm_cache_get(clave):
@@ -1756,7 +1758,7 @@ def _slurm_comando_remoto(comando, timeout=25):
     docker_bin = next(
         (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
          if os.path.exists(p)),
-        None,
+        shutil.which('docker'),
     )
     if docker_bin:
         try:
@@ -2206,7 +2208,7 @@ def _slurm_crear_usuario_unix(unix_user):
     docker_bin = next(
         (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
          if os.path.exists(p)),
-        None,
+        shutil.which('docker'),
     )
     if not docker_bin:
         return False, '\n'.join(mensajes), (
@@ -2282,7 +2284,7 @@ def _slurm_eliminar_usuario_unix(unix_user):
     docker_bin = next(
         (p for p in ('/usr/bin/docker', '/usr/local/bin/docker', '/bin/docker')
          if os.path.exists(p)),
-        None,
+        shutil.which('docker'),
     )
     if not docker_bin:
         return False, '\n'.join(mensajes) or 'docker no encontrado'
@@ -2543,8 +2545,9 @@ def _slurm_particiones_en_vivo():
     )
     salida = ''
     ok = False
+    ultimo_error = ''
     for comando in comandos:
-        ok, salida, _error = _slurm_comando_remoto(comando, timeout=15)
+        ok, salida, ultimo_error = _slurm_comando_remoto(comando, timeout=15)
         if ok:
             break
 
@@ -2577,8 +2580,19 @@ def _slurm_particiones_en_vivo():
                 'node_names': campos[5],
                 'time': campos[6],
             })
+    else:
+        registrar_error(
+            RuntimeError(ultimo_error or 'sinfo no devolvió datos'),
+            contexto='_slurm_particiones_en_vivo',
+        )
 
-    _slurm_cache_set(clave, particiones)
+    global _slurm_particiones_last_error
+    _slurm_particiones_last_error = '' if ok else (ultimo_error or 'sinfo no devolvió datos')
+
+    # Solo cachear resultados exitosos; un fallo transitorio (sshd caído,
+    # docker sin acceso) no debe ocultar particiones por 30 s.
+    if ok:
+        _slurm_cache_set(clave, particiones)
     return particiones
 
 
@@ -2710,9 +2724,11 @@ def _aprovisionar_solicitud_csv(
     if particiones is None:
         particiones = _slurm_particiones_en_vivo()
     if not particiones:
-        resultado['advertencias'].append(
-            'No se pudo consultar sinfo; se usaron límites por defecto.'
-        )
+        detalle = (globals().get('_slurm_particiones_last_error') or '').strip()
+        msg = 'No se pudo consultar sinfo; se usaron límites por defecto.'
+        if detalle:
+            msg += f' Detalle: {detalle[:300]}'
+        resultado['advertencias'].append(msg)
     texto = ' '.join(str(v or '') for v in (
         solicitud.nombre_proyecto, solicitud.asignatura_modulo,
         solicitud.software_requerido, solicitud.observaciones,
@@ -6555,10 +6571,14 @@ def cargar_csv():
                 if crear_slurm:
                     particiones = _slurm_particiones_en_vivo()
                     if not particiones:
-                        resultado['advertencias'].append(
+                        detalle = (_slurm_particiones_last_error or '').strip()
+                        msg = (
                             'No se detectaron particiones con sinfo; se usarán '
                             'los valores por defecto de la configuración.'
                         )
+                        if detalle:
+                            msg += f' Detalle: {detalle[:300]}'
+                        resultado['advertencias'].append(msg)
 
                 claves_existentes = {
                     (

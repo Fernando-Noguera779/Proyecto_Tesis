@@ -3,7 +3,7 @@
 push_to_web.py — Snapshot REAL del clúster NIDTEC (ARANDU).
 Consulta `sacct` dentro de `slurmctld` vía `docker exec` y envía
 los jobs reales al servidor FNClust por el canal firmado (HMAC).
-Incluye agrupación lógica de cuentas (default, root, admin) y 
+Incluye agrupación lógica de cuentas (default, root, admin) y
 análisis heurístico del software utilizado.
 """
 import hashlib
@@ -174,32 +174,37 @@ def recolectar():
     if not jobs:
         print("⚠️ No se obtuvieron jobs de Slurm. Enviando snapshot vacío.")
 
-    # ── Agrupar por cuenta (default, root, admin, proyectos) ────────
+    # ── Agrupar por cuenta (proyectos reales, default, root, admin) ──
     accounts_map = {}
     users_map = {}
-    
+
     for j in jobs:
         cpu_h = j["elapsed_hours"] * j["cpus"]
         gpu_h = j["elapsed_hours"] * j["gpu"]
         user = j["user"] or "desconocido"
         raw_acct = j["account"] or "default"
-        
-        # Lógica de categorización
-        if raw_acct == "root" or user == "root":
+
+        # Lógica de categorización.
+        # Los accounts de proyecto (p. ej. prj66_..., arasy, docencia) deben
+        # conservar su nombre real para que la web pueda contabilizarlos por
+        # Proyecto.slurm_account.
+        if raw_acct.startswith("prj") or raw_acct in {"arasy", "docencia"}:
+            acct = raw_acct
+        elif raw_acct == "root" or user == "root":
             acct = "root"
         elif user in ADMINS:
             acct = "admin"
         elif raw_acct == user or raw_acct in ["default", "fgustavo", "rbracho", "jvera", "fnoguera", "jperez"]:
             acct = "default"
         else:
-            acct = raw_acct # Proyectos reales (prj18_demo_bd, arasy, etc.)
+            acct = raw_acct  # Otros accounts reales/proyectos
 
         if acct not in accounts_map:
             accounts_map[acct] = {
-                "account": acct, "cpu_h": 0.0, "gpu_h": 0.0, 
+                "account": acct, "cpu_h": 0.0, "gpu_h": 0.0,
                 "mem_gb_h": 0.0, "jobs": 0, "users": set()
             }
-        
+
         accounts_map[acct]["cpu_h"] += cpu_h
         accounts_map[acct]["gpu_h"] += gpu_h
         accounts_map[acct]["jobs"] += 1
@@ -282,14 +287,14 @@ def recolectar():
 
     for j in jobs:
         nombre_lower = (j["name"] or "").lower()
-        
+
         # 1. Intentar adivinar por el nombre del Job
         sw_detectado = None
         for app, keywords in SOFTWARE_KEYWORDS.items():
             if any(k in nombre_lower for k in keywords):
                 sw_detectado = app
                 break
-                
+
         # 2. Si no se detecta por nombre, usar las GPU (si hay)
         if not sw_detectado:
             if j["gpu"] > 0:
@@ -299,7 +304,7 @@ def recolectar():
 
         if sw_detectado not in sw_map:
             sw_map[sw_detectado] = {"name": sw_detectado, "cpu_h": 0.0, "gpu_h": 0.0}
-        
+
         sw_map[sw_detectado]["cpu_h"] += j["elapsed_hours"] * j["cpus"]
         sw_map[sw_detectado]["gpu_h"] += j["elapsed_hours"] * j["gpu"]
 

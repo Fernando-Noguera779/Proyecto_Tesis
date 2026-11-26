@@ -4550,6 +4550,15 @@ def proyectos():
     # no muestre consumos huérfanos de solicitudes eliminadas.
     usuarios_vigentes = {u.lower() for u in mis_users}
     real_accounts = [a for a in real_accounts if a.get('account') in mis_accts]
+    # Mostrar también cuentas de proyectos vigentes aunque no tengan consumo
+    # registrado todavía (p. ej. sin jobs o con snapshot sin esa cuenta).
+    cuentas_presentes = {a.get('account') for a in real_accounts}
+    for acct in sorted(mis_accts):
+        if acct and acct not in cuentas_presentes:
+            real_accounts.append({
+                'account': acct, 'jobs': 0, 'gpu_jobs': 0,
+                'cpu_h': 0.0, 'gpu_h': 0.0, 'mem_gb_h': 0.0, 'users': [],
+            })
     real_users = [
         u for u in real_users
         if (u.get('username') or '').lower() in usuarios_vigentes

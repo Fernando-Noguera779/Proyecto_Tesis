@@ -201,8 +201,14 @@
                         {% set top_accounts = real_accounts|sort(attribute='cpu_h', reverse=True) %}
                         {% for a in top_accounts[:6] %}
                         {% set pct = (a.cpu_h / tot_cpu_h * 100)|round|int if tot_cpu_h else 0 %}
-                        <tr>
-                            <td class="ps-3"><code>{{ a.account }}</code></td>
+                        {% set tracked = a.get('_tracked', a.account in mis_accts) %}
+                        <tr class="{{ '' if tracked else 'opacity-75' }}">
+                            <td class="ps-3">
+                                <code>{{ a.account }}</code>
+                                {% if not tracked %}
+                                <span class="badge bg-warning bg-opacity-10 text-warning-emphasis ms-1" title="Este account no está vinculado a un proyecto registrado en la BD">sin proyecto</span>
+                                {% endif %}
+                            </td>
                             <td>{{ a.jobs }}{% if a.gpu_jobs %} <span class="text-muted text-xs">({{ a.gpu_jobs }} GPU)</span>{% endif %}</td>
                             <td class="fw-bold small">{{ "{:,.0f}".format(a.cpu_h) }}</td>
                             <td>{{ "{:,.1f}".format(a.gpu_h) }}</td>

@@ -4549,7 +4549,8 @@ def proyectos():
     # filtrado se aplica también a los administradores para que el panel
     # no muestre consumos huérfanos de solicitudes eliminadas.
     usuarios_vigentes = {u.lower() for u in mis_users}
-    real_accounts = [a for a in real_accounts if a.get('account') in mis_accts]
+    for a in real_accounts:
+        a['_tracked'] = (a.get('account') or 'default') in mis_accts
     # Mostrar también cuentas de proyectos vigentes aunque no tengan consumo
     # registrado todavía (p. ej. sin jobs o con snapshot sin esa cuenta).
     cuentas_presentes = {a.get('account') for a in real_accounts}
@@ -4558,6 +4559,7 @@ def proyectos():
             real_accounts.append({
                 'account': acct, 'jobs': 0, 'gpu_jobs': 0,
                 'cpu_h': 0.0, 'gpu_h': 0.0, 'mem_gb_h': 0.0, 'users': [],
+                '_tracked': True,
             })
     real_users = [
         u for u in real_users

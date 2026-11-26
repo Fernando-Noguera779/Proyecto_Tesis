@@ -40,18 +40,64 @@
         warningShown = false;
     }
 
+    // /logout only accepts POST (CSRF protegido). Navegar con GET devuelve
+    // 405, así que se reutiliza el formulario de la barra superior cuando
+    // está disponible y, si no, se envía un POST con el token de la cookie.
+    function tokenCSRF() {
+        var campo = document.querySelector('input[name="_csrf_token"]');
+        if (campo && campo.value) {
+            return campo.value;
+        }
+        var coincidencia = document.cookie.match(
+            /(?:^|;\s*)csrf_token=([^;]*)/
+        );
+        return coincidencia ? decodeURIComponent(coincidencia[1]) : '';
+    }
+
+    function cerrarSesion() {
+        var formulario = document.querySelector('form[action$="/logout"]');
+        if (formulario) {
+            formulario.submit();
+            return;
+        }
+
+        var token = tokenCSRF();
+        fetch('/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-CSRF-Token': token
+            },
+            body: '_csrf_token=' + encodeURIComponent(token)
+        }).then(function() {
+            window.location.replace('/');
+        }).catch(function() {
+            window.location.replace('/');
+        });
+    }
+
     function extenderSesion() {
-        fetch('/extender-sesion', { method: 'POST' })
+        var token = tokenCSRF();
+        fetch('/extender-sesion', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-CSRF-Token': token
+            },
+            body: '_csrf_token=' + encodeURIComponent(token)
+        })
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 if (data.ok) {
                     ocultarModal();
                     actualizarReloj(data.remaining);
                 } else {
-                    window.location.href = '/logout';
+                    cerrarSesion();
                 }
             })
-            .catch(function() { window.location.href = '/logout'; });
+            .catch(function() { cerrarSesion(); });
     }
 
     function checkSession() {
@@ -59,13 +105,13 @@
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 if (!data.ok) {
-                    window.location.href = '/logout';
+                    cerrarSesion();
                     return;
                 }
                 var rem = data.remaining;
                 actualizarReloj(rem);
                 if (rem <= 0) {
-                    window.location.href = '/logout';
+                    cerrarSesion();
                 } else if (rem <= 60 && !warningShown) {
                     mostrarModal();
                 }

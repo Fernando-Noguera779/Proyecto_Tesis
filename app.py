@@ -4543,14 +4543,29 @@ def proyectos():
         'proyectos': len(db_proyectos),
     }
 
-    # ── 6b. SOLO CUENTAS VIGENTES ────────────────────────────────────
-    # Un snapshot puede seguir trayendo accounts/jobs de proyectos que ya
-    # se borraron. La contabilización debe quedar vacía en ese caso; el
-    # filtrado se aplica también a los administradores para que el panel
-    # no muestre consumos huérfanos de solicitudes eliminadas.
+    # ── 6b. AISLAR LA CONTABILIZACIÓN AL ALCANCE DEL USUARIO ─────────
+    # Los snapshots son globales (traen accounts/jobs de todo el clúster).
+    # Un investigador solo debe ver las cuentas de SUS proyectos y sus jobs;
+    # un ADMIN ve las cuentas de todos los proyectos vigentes. De paso se
+    # ocultan consumos huérfanos de proyectos ya borrados.
+    def _cuenta_de(fila):
+        acct = fila.get('account')
+        return acct if acct and acct != 'NULL' else 'default'
+
     usuarios_vigentes = {u.lower() for u in mis_users}
+    real_accounts = [
+        a for a in real_accounts if _cuenta_de(a) in mis_accts
+    ]
+    real_jobs = [
+        j for j in real_jobs
+        if _cuenta_de(j) in mis_accts
+        and (
+            _cuenta_de(j) != 'default'
+            or (j.get('user') or '').lower() in usuarios_vigentes
+        )
+    ]
     for a in real_accounts:
-        a['_tracked'] = (a.get('account') or 'default') in mis_accts
+        a['_tracked'] = True
     # Mostrar también cuentas de proyectos vigentes aunque no tengan consumo
     # registrado todavía (p. ej. sin jobs o con snapshot sin esa cuenta).
     cuentas_presentes = {a.get('account') for a in real_accounts}
@@ -4566,7 +4581,7 @@ def proyectos():
         if (u.get('username') or '').lower() in usuarios_vigentes
     ]
     for j in real_jobs:
-        j['_tracked'] = (j.get('account') or 'default') in mis_accts
+        j['_tracked'] = True
 
     cluster_summary['cpu_h'] = round(
         sum(a.get('cpu_h', 0) for a in real_accounts), 1
@@ -5603,25 +5618,86 @@ def logout():
 def _ssh_config_arandu():
     """Devuelve (host, puerto, usuario, password) de la configuración."""
     cfg = get_configuracion()
-    host = (cfg.arandu_host if cfg else None) or 'localhost'
+    host = (
+        os.environ.get('ARANDU_HOST')
+        or (cfg.arandu_host if cfg else None)
+        or SSH_HOST
+        or 'localhost'
+    )
     usuario = (cfg.arandu_user if cfg else None) or os.environ.get('ARANDU_USER') or ''
     password = (cfg.arandu_password if cfg else None) or os.environ.get('ARANDU_PASSWORD') or ''
     try:
-        puerto = int(os.environ.get('ARANDU_SSH_PORT', 3022))
+        puerto = int(os.environ.get('ARANDU_SSH_PORT') or 22)
     except (TypeError, ValueError):
-        puerto = 3022
+        puerto = 22
     return host, puerto, usuario, password
 
 
+def _puertos_ssh_candidatos(puerto_configurado):
+    """Puertos a probar: el configurado y, como respaldo, el estándar 22.
+
+    ARANDU puede exponer su ``sshd`` directamente en 22 o detrás de un túnel
+    Docker (p. ej. 3022). Si el puerto configurado acepta TCP pero no habla
+    SSH, se reintenta en 22 antes de fallar.
+    """
+    candidatos = []
+    for valor in (puerto_configurado, 22):
+        try:
+            puerto = int(valor)
+        except (TypeError, ValueError):
+            continue
+        if 0 < puerto < 65536 and puerto not in candidatos:
+            candidatos.append(puerto)
+    return candidatos
+
+
+def _error_ssh_reintentable(exc):
+    """True si probar otro puerto puede resolver el fallo (transporte/banner).
+
+    Credenciales inválidas o una host key desconocida no mejoran cambiando de
+    puerto, así que se propagan tal cual.
+    """
+    if isinstance(exc, (paramiko.AuthenticationException, paramiko.BadHostKeyException)):
+        return False
+    texto = str(exc).lower()
+    if 'not found in known_hosts' in texto or 'host key' in texto:
+        return False
+    return isinstance(exc, (paramiko.SSHException, OSError))
+
+
 def _ssh_conectar(host, puerto, usuario, password):
-    """Abre una sesión Paramiko con verificación de host key."""
-    return _ssh_connect({
-        'host': host,
-        'port': puerto,
-        'username': usuario,
-        'password': password,
-        'key_filename': None,
-    }, timeout=15)
+    """Abre una sesión Paramiko con verificación de host key.
+
+    Intenta el puerto configurado y, si este no responde como SSH (por ejemplo
+    porque el ``sshd`` del contenedor está caído y Paramiko devuelve
+    "Error reading SSH protocol banner"), reintenta en el puerto 22. El puerto
+    realmente usado queda en ``cliente._fnclust_port`` para informarlo al
+    usuario en el comando ``ssh`` generado.
+    """
+    errores = []
+    for candidato in _puertos_ssh_candidatos(puerto):
+        try:
+            cliente = _ssh_connect({
+                'host': host,
+                'port': candidato,
+                'username': usuario,
+                'password': password,
+                'key_filename': None,
+            }, timeout=15)
+            cliente._fnclust_port = candidato
+            return cliente
+        except (paramiko.SSHException, OSError) as exc:
+            if not _error_ssh_reintentable(exc):
+                raise
+            errores.append((candidato, exc))
+
+    detalle = '; '.join(f'puerto {p}: {e}' for p, e in errores)
+    intentos = ', '.join(str(p) for p, _ in errores)
+    raise RuntimeError(
+        f'No se pudo conectar por SSH a {host} (puertos probados: {intentos}). '
+        'Verifique que sshd esté activo y que ARANDU_HOST/ARANDU_SSH_PORT sean '
+        f'correctos. Detalle: {detalle}'
+    ) from errores[-1][1]
 
 
 def _ssh_ejecutar(cmd, cliente=None, timeout=30):
@@ -5884,6 +5960,7 @@ def _preparar_cuenta_unix(usuario_unix):
         raise RuntimeError('ARANDU no está configurado (faltan usuario/password)')
     ssh_dir = _ruta_ssh_de(usuario_unix)
     cliente = _ssh_conectar(host, puerto, usuario_admin, password_admin)
+    puerto_real = getattr(cliente, '_fnclust_port', puerto)
     try:
         comandos = (
             f'id {usuario_unix} >/dev/null 2>&1 || '
@@ -5899,7 +5976,7 @@ def _preparar_cuenta_unix(usuario_unix):
             _ssh_ejecutar(comando, cliente)
     finally:
         cliente.close()
-    return host, puerto
+    return host, puerto_real
 
 
 def _leer_authorized_keys(usuario_unix):

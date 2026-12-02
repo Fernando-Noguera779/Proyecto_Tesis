@@ -21,3 +21,7 @@ test_server_*.log
 
 *.bak
 *.pre_meta
+
+# Binario de cloudflared y configuración generada del túnel temporal
+scripts/tunnel/bin/
+scripts/tunnel/*.generated.yml

@@ -116,6 +116,22 @@
             </div>
         </header>
 
+        <div class="mt-4 glass-card border-0 bg-info bg-opacity-10">
+            <div class="d-flex align-items-center">
+                <i class="fas fa-info-circle text-info fa-2x me-3"></i>
+                <div>
+                    <h6 class="fw-bold mb-1">Información de Conexión</h6>
+                    <p class="small mb-0">
+                        {% if ssh_config %}
+                        Conectado a <strong>{{ ssh_config.host }}</strong> como <strong>{{ ssh_config.username }}</strong>
+                        {% else %}
+                        No tiene acceso SSH asignado. Contacte al administrador para obtener credenciales.
+                        {% endif %}
+                    </p>
+                </div>
+            </div>
+        </div>
+
         <div class="terminal-container">
             <div class="terminal-header">
                 <div class="terminal-dots">
@@ -136,11 +152,6 @@
                 <div class="output">Comandos útiles (solo lectura/diagnóstico): pwd, ls, whoami, id, hostname, date, uptime, free -h, df -h, ps, top -bn1, cat, tail, env</div>
                 <div class="output">Slurm: sinfo, squeue, sacct, sreport, scontrol, scancel, sbatch, sstat (se ejecutan en slurmctld)</div>
                 <div class="output">Use "clear" para limpiar la terminal. Por seguridad están bloqueados: sudo, tuberías/redirecciones (; | &amp; &gt; &lt; $ `) y comandos destructivos (rm -rf, mkfs, dd, shutdown/reboot, etc.).</div>
-                <br>
-                <div>
-                    <span class="prompt">{{ ssh_config.username if ssh_config else 'user' }}@cluster:~$</span>
-                    <span class="command">_</span>
-                </div>
             </div>
             <div class="terminal-input-group mt-3">
                 <span class="prompt me-2">{{ ssh_config.username if ssh_config else 'user' }}@cluster:~$</span>
@@ -149,21 +160,6 @@
             </div>
         </div>
 
-        <div class="mt-4 glass-card border-0 bg-info bg-opacity-10">
-            <div class="d-flex align-items-center">
-                <i class="fas fa-info-circle text-info fa-2x me-3"></i>
-                <div>
-                    <h6 class="fw-bold mb-1">Información de Conexión</h6>
-                    <p class="small mb-0">
-                        {% if ssh_config %}
-                        Conectado a <strong>{{ ssh_config.host }}</strong> como <strong>{{ ssh_config.username }}</strong>
-                        {% else %}
-                        No tiene acceso SSH asignado. Contacte al administrador para obtener credenciales.
-                        {% endif %}
-                    </p>
-                </div>
-            </div>
-        </div>
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>

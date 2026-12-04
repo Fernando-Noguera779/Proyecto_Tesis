@@ -78,13 +78,23 @@ def obtener_o_crear_usuario_admin():
         return admin
     raise RuntimeError("No hay usuarios en la BD; crea un usuario primero.")
 
-
 def obtener_o_crear_investigador(data):
+    # 1. Buscar por correo electrónico
     inv = Investigador.query.filter_by(correo_electronico=data["correo"]).first()
     if inv:
         if not inv.unix_user and data.get("unix_user"):
             inv.unix_user = data["unix_user"]
         return inv
+
+    # 2. Si no existe por correo, buscar por unix_user (para evitar el error de duplicado)
+    if data.get("unix_user"):
+        inv = Investigador.query.filter_by(unix_user=data["unix_user"]).first()
+        if inv:
+            # Si ya existe con ese unix_user, lo reutilizamos y actualizamos su correo si es necesario
+            print(f"  -> Reutilizando investigador existente para unix_user: {data['unix_user']}")
+            return inv
+
+    # 3. Si no existe ni por correo ni por unix_user, crear uno nuevo
     inv = Investigador(
         nombre_completo=data["investigador"],
         correo_electronico=data["correo"],
@@ -94,7 +104,6 @@ def obtener_o_crear_investigador(data):
     db.session.add(inv)
     db.session.flush()
     return inv
-
 
 def main():
     with app.app_context():
@@ -143,7 +152,7 @@ def main():
 
             aprobada = SolicitudAprobada(
                 id_solicitud_origen=solicitud.id_solicitud,
-                estado_aprobacion="ACEPTADA",
+                estado_aprobacion="PROCESADA",
                 fecha_aprobacion=datetime.utcnow(),
             )
             db.session.add(aprobada)

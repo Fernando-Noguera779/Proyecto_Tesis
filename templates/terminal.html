@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ config.nombre_producto }} - Terminal SSH</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -25,6 +26,7 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 12px;
             margin-bottom: 15px;
             border-bottom: 1px solid #30363d;
             padding-bottom: 10px;
@@ -33,6 +35,7 @@
         .terminal-dots {
             display: flex;
             gap: 8px;
+            flex-shrink: 0;
         }
 
         .dot {
@@ -55,8 +58,36 @@
 
         .terminal-output {
             overflow-y: auto;
-            max-height: 400px;
+            min-height: 320px;
+            max-height: 480px;
             margin-bottom: 10px;
+            padding-right: 6px;
+        }
+
+        .terminal-line {
+            color: #8b949e;
+            margin-bottom: 6px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            line-height: 1.45;
+        }
+
+        .terminal-line.terminal-error {
+            color: #ff7b72;
+        }
+
+        .terminal-line.terminal-success {
+            color: #7ee787;
+        }
+
+        .terminal-line.terminal-meta {
+            color: #d2a8ff;
+            font-size: .86rem;
+        }
+
+        .terminal-line.terminal-muted {
+            color: #6e7681;
+            font-style: italic;
         }
 
         .prompt {
@@ -68,16 +99,14 @@
             color: #fff;
         }
 
-        .output {
-            color: #8b949e;
-            margin-bottom: 8px;
-        }
-
         .terminal-input-group {
             display: flex;
             align-items: center;
+            gap: 10px;
             background: transparent;
             border: none;
+            border-top: 1px solid #30363d;
+            padding-top: 14px;
         }
 
         .terminal-input {
@@ -85,8 +114,110 @@
             border: none;
             color: #fff;
             flex: 1;
+            min-width: 0;
             outline: none;
             caret-color: #58a6ff;
+            font-family: inherit;
+        }
+
+        .terminal-input:disabled {
+            color: #6e7681;
+        }
+
+        .terminal-input::placeholder {
+            color: #6e7681;
+        }
+
+        .btn-terminal-send {
+            border: 1px solid #30363d;
+            background: #161b22;
+            color: #58a6ff;
+            border-radius: 8px;
+            padding: .35rem .7rem;
+            flex-shrink: 0;
+        }
+
+        .btn-terminal-send:hover:not(:disabled) {
+            background: #1f6feb;
+            border-color: #1f6feb;
+            color: #fff;
+        }
+
+        .btn-terminal-send:disabled {
+            opacity: .45;
+            color: #6e7681;
+        }
+
+        .command-list {
+            max-height: 430px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+
+        .command-item {
+            border: 1px solid var(--bs-border-color, #dee2e6);
+            border-radius: 10px;
+            padding: 8px 10px;
+            margin-bottom: 8px;
+            background: var(--bs-body-bg, #fff);
+        }
+
+        .command-pill {
+            border: 1px solid #30363d;
+            background: #161b22;
+            color: #58a6ff;
+            border-radius: 999px;
+            padding: .2rem .65rem;
+            font-family: 'Courier New', Courier, monospace;
+            font-weight: 700;
+            font-size: .85rem;
+        }
+
+        .command-pill:hover {
+            background: #1f6feb;
+            border-color: #1f6feb;
+            color: #fff;
+        }
+
+        .command-desc {
+            font-size: .76rem;
+            color: var(--bs-secondary-color, #6c757d);
+            margin-top: 5px;
+            line-height: 1.35;
+        }
+
+        .example-chip {
+            border: 1px solid #30363d;
+            background: #0d1117;
+            color: #c9d1d9;
+            border-radius: 8px;
+            padding: .22rem .55rem;
+            font-family: 'Courier New', Courier, monospace;
+            font-size: .76rem;
+            margin: 0 .35rem .35rem 0;
+        }
+
+        .example-chip:hover {
+            border-color: #58a6ff;
+            color: #58a6ff;
+        }
+
+        @media (max-width: 767.98px) {
+            .terminal-container {
+                padding: 14px;
+            }
+
+            .terminal-header {
+                flex-wrap: wrap;
+            }
+
+            .terminal-input-group {
+                flex-wrap: wrap;
+            }
+
+            .terminal-input-group .prompt {
+                width: 100%;
+            }
         }
     </style>
     <script src="{{ url_for('static', filename='js/darkmode.js') }}"></script>
@@ -98,12 +229,15 @@
 
     <main class="main-content">
         {% include '_topbar.html' %}
-        <header class="mb-5 d-flex justify-content-between align-items-center">
+        <header class="mb-5 d-flex justify-content-between align-items-center flex-wrap gap-3">
             <div>
-                <h2 class="fw-bold">Terminal SSH</h2>
-                <p class="text-muted">Acceso directo a los nodos de computación autorizados</p>
+                <h2 class="fw-bold mb-1">Terminal SSH</h2>
+                <p class="text-muted mb-0">Acceso directo a los nodos de computación autorizados</p>
             </div>
-            <div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="badge bg-warning bg-opacity-10 text-warning py-2 px-3" id="modoSeguroBadge">
+                    <i class="fas fa-shield-halved me-1"></i> Verificando modo seguro...
+                </span>
                 {% if ssh_config %}
                 <span class="badge bg-success bg-opacity-10 text-success py-2 px-3">
                     <i class="fas fa-check-circle me-1"></i> Conectado a {{ ssh_config.host }}
@@ -116,14 +250,15 @@
             </div>
         </header>
 
-        <div class="mt-4 glass-card border-0 bg-info bg-opacity-10">
+        <div class="mt-4 glass-card border-0 bg-info bg-opacity-10 mb-4">
             <div class="d-flex align-items-center">
                 <i class="fas fa-info-circle text-info fa-2x me-3"></i>
                 <div>
                     <h6 class="fw-bold mb-1">Información de Conexión</h6>
                     <p class="small mb-0">
                         {% if ssh_config %}
-                        Conectado a <strong>{{ ssh_config.host }}</strong> como <strong>{{ ssh_config.username }}</strong>
+                        Conectado a <strong>{{ ssh_config.host }}</strong> como <strong>{{ ssh_config.username }}</strong>.
+                        Los comandos Slurm se ejecutan dentro de <strong>slurmctld</strong> y se validan antes de ejecutarse.
                         {% else %}
                         No tiene acceso SSH asignado. Contacte al administrador para obtener credenciales.
                         {% endif %}
@@ -132,29 +267,76 @@
             </div>
         </div>
 
-        <div class="terminal-container">
-            <div class="terminal-header">
-                <div class="terminal-dots">
-                    <div class="dot dot-red"></div>
-                    <div class="dot dot-yellow"></div>
-                    <div class="dot dot-green"></div>
+        <div class="row g-4">
+            <div class="col-xl-8">
+                <div class="terminal-container">
+                    <div class="terminal-header">
+                        <div class="terminal-dots">
+                            <div class="dot dot-red"></div>
+                            <div class="dot dot-yellow"></div>
+                            <div class="dot dot-green"></div>
+                        </div>
+                        <div class="small text-muted text-truncate">
+                            ssh - {{ ssh_config.username if ssh_config else 'user' }}@{{ ssh_config.host if ssh_config else 'cluster' }}
+                        </div>
+                        <div><i class="fas fa-lock text-success small"></i></div>
+                    </div>
+
+                    <div class="terminal-output" id="terminalOutput" aria-live="polite">
+                        <div class="terminal-line terminal-muted">Bienvenido al terminal interactivo del Cluster NIDTEC.</div>
+                        <div class="terminal-line terminal-muted">Escriba un comando y presione Enter. Use Tab para autocompletar y ↑/↓ para el historial.</div>
+                        <div class="terminal-line terminal-muted">Comandos Slurm: sinfo, squeue, sacct, sstat, sreport, scontrol, sbatch, scancel.</div>
+                        <div class="terminal-line terminal-muted">Escriba <span class="command">ayuda</span> para ver los comandos permitidos y sus ejemplos.</div>
+                    </div>
+
+                    <div class="terminal-input-group mt-3">
+                        <span class="prompt me-2">{{ ssh_config.username if ssh_config else 'user' }}@cluster:~$</span>
+                        <input type="text" class="terminal-input" id="cmdInput" placeholder="Escriba un comando..."
+                            autocomplete="off" autocapitalize="off" spellcheck="false" autofocus
+                            {% if not ssh_config %}disabled{% endif %}>
+                        <button type="button" class="btn-terminal-send" id="sendBtn" title="Ejecutar comando"
+                            {% if not ssh_config %}disabled{% endif %}>
+                            <i class="fas fa-paper-plane"></i>
+                        </button>
+                    </div>
+                    <div class="small text-muted mt-2" id="terminalHint">
+                        La validación de valores y flags se realiza en el servidor.
+                    </div>
                 </div>
-                <div class="small text-muted">
-                    ssh - {{ ssh_config.username if ssh_config else 'user' }}@{{ ssh_config.host if ssh_config else 'cluster' }}
-                </div>
-                <div><i class="fas fa-lock text-success small"></i></div>
             </div>
 
-            <div class="terminal-output" id="terminalOutput">
-                <div class="output">Bienvenido al terminal interactivo del Cluster NIDTEC</div>
-                <div class="output">Escriba un comando y presione Enter para ejecutarlo</div>
-                <div class="output">Slurm: sinfo, squeue, sacct, sreport, scontrol, scancel, sbatch, sstat (se ejecutan en slurmctld)</div>
-            </div>
+            <div class="col-xl-4">
+                <div class="glass-card border-0 h-100">
+                    <div class="d-flex justify-content-between align-items-center mb-3 gap-2">
+                        <h5 class="fw-bold mb-0">
+                            <i class="fas fa-terminal text-primary me-2"></i>Comandos permitidos
+                        </h5>
+                        <span class="badge bg-secondary bg-opacity-10 text-secondary" id="modoSeguroTexto">Modo seguro</span>
+                    </div>
 
-            <div class="terminal-input-group mt-3">
-                <span class="prompt me-2">{{ ssh_config.username if ssh_config else 'user' }}@cluster:~$</span>
-                <input type="text" class="terminal-input" id="cmdInput" placeholder="Escriba un comando..." autofocus
-                    {% if not ssh_config %}disabled{% endif %}>
+                    <div class="command-list" id="comandosList">
+                        <div class="text-muted small">
+                            <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                            Cargando ayuda...
+                        </div>
+                    </div>
+
+                    <hr>
+                    <div class="small text-muted mb-2">Ejemplos rápidos</div>
+                    <div id="ejemplosRapidos">
+                        <button type="button" class="example-chip" data-comando="sinfo -N -l">sinfo -N -l</button>
+                        <button type="button" class="example-chip" data-comando="sinfo -p cpu">sinfo -p cpu</button>
+                        <button type="button" class="example-chip" data-comando="squeue -l">squeue -l</button>
+                        <button type="button" class="example-chip" data-comando="squeue -t RUNNING">squeue -t RUNNING</button>
+                        <button type="button" class="example-chip" data-comando="sacct -S today">sacct -S today</button>
+                        <button type="button" class="example-chip" data-comando="scontrol show partition cpu">scontrol show partition cpu</button>
+                        <button type="button" class="example-chip" data-comando="sstat -j 15">sstat -j 15</button>
+                    </div>
+                    <div class="small text-muted mt-2">
+                        Las acciones que modifican estado (<strong>sbatch</strong>, <strong>scancel</strong> y
+                        <strong>scontrol hold/release/update</strong>) dependen de <code>PERMITIR_ACCIONES</code>.
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -162,86 +344,377 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
-        const cmdInput = document.getElementById('cmdInput');
-        const terminalOutput = document.getElementById('terminalOutput');
-        let commandHistory = [];
-        let historyIndex = -1;
+        const USUARIO_SSH = {{ (ssh_config.username if ssh_config else 'user') | tojson }};
+        const HOST_SSH = {{ (ssh_config.host if ssh_config else 'cluster') | tojson }};
+        const TERMINAL_HABILITADA = {{ 'true' if ssh_config else 'false' }};
+        const MAX_LONGITUD_LINEA = 2000;
+        const MAX_HISTORIAL = 100;
+        const STORAGE_HISTORIAL = 'fnclust_terminal_historial';
 
-        function appendOutput(text, isCommand = false) {
-            const line = document.createElement('div');
-            if (isCommand) {
-                line.innerHTML = `<span class="prompt">{{ ssh_config.username if ssh_config else 'user' }}@cluster:~$</span> <span class="command">${escapeHtml(text)}</span>`;
-            } else {
-                line.className = 'output';
-                line.textContent = text;
-            }
-            terminalOutput.appendChild(line);
+        const cmdInput = document.getElementById('cmdInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const terminalOutput = document.getElementById('terminalOutput');
+        const terminalHint = document.getElementById('terminalHint');
+        const comandosList = document.getElementById('comandosList');
+        const modoSeguroBadge = document.getElementById('modoSeguroBadge');
+        const modoSeguroTexto = document.getElementById('modoSeguroTexto');
+
+        let comandosInfo = {};
+        let modoSeguro = true;
+        let cargandoComandos = false;
+        let commandHistory = cargarHistorial();
+        let historyIndex = commandHistory.length;
+
+        function tokenCsrf() {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            return meta ? meta.getAttribute('content') : '';
+        }
+
+        function appendOutput(texto, clase = '') {
+            if (texto === undefined || texto === null || texto === '') return;
+            const linea = document.createElement('div');
+            linea.className = 'terminal-line' + (clase ? ' ' + clase : '');
+            linea.textContent = texto;
+            terminalOutput.appendChild(linea);
             terminalOutput.scrollTop = terminalOutput.scrollHeight;
         }
 
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+        function appendCommandEcho(comando) {
+            const linea = document.createElement('div');
+            linea.className = 'terminal-line';
+
+            const prompt = document.createElement('span');
+            prompt.className = 'prompt';
+            prompt.textContent = USUARIO_SSH + '@' + HOST_SSH + ':~$';
+
+            const texto = document.createElement('span');
+            texto.className = 'command';
+            texto.textContent = ' ' + comando;
+
+            linea.appendChild(prompt);
+            linea.appendChild(texto);
+            terminalOutput.appendChild(linea);
+            terminalOutput.scrollTop = terminalOutput.scrollHeight;
         }
 
-        cmdInput.addEventListener('keydown', function(e) {
-            if (e.key === 'Enter') {
-                const cmd = this.value.trim();
-                if (!cmd) return;
+        function actualizarHint(texto, clase = 'text-muted') {
+            terminalHint.className = 'small mt-2 ' + clase;
+            terminalHint.textContent = texto;
+        }
 
-                if (cmd.toLowerCase() === 'clear') {
-                    terminalOutput.innerHTML = '';
-                    commandHistory.push(cmd);
-                    historyIndex = commandHistory.length;
-                    this.value = '';
+        function cargarHistorial() {
+            try {
+                const datos = JSON.parse(localStorage.getItem(STORAGE_HISTORIAL) || '[]');
+                return Array.isArray(datos) ? datos.filter(x => typeof x === 'string').slice(-MAX_HISTORIAL) : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function guardarHistorial(comando) {
+            if (!comando) return;
+            if (commandHistory[commandHistory.length - 1] !== comando) {
+                commandHistory.push(comando);
+            }
+            if (commandHistory.length > MAX_HISTORIAL) {
+                commandHistory = commandHistory.slice(-MAX_HISTORIAL);
+            }
+            historyIndex = commandHistory.length;
+            try {
+                localStorage.setItem(STORAGE_HISTORIAL, JSON.stringify(commandHistory));
+            } catch (e) {
+                /* localStorage puede estar deshabilitado */
+            }
+        }
+
+        function insertarComando(texto) {
+            cmdInput.value = texto;
+            cmdInput.focus();
+            const fin = cmdInput.value.length;
+            cmdInput.setSelectionRange(fin, fin);
+        }
+
+        function mostrarAyudaTerminal() {
+            const nombres = Object.keys(comandosInfo);
+            if (!nombres.length) {
+                appendOutput('Todavía no se cargó la ayuda. Probá recargar la página.', 'terminal-meta');
+                return;
+            }
+            appendOutput('Comandos disponibles: ' + nombres.sort().join(', '), 'terminal-meta');
+            appendOutput('Usá el panel derecho para ver ejemplos. También podés escribir "comandos" para volver a mostrar esta ayuda.', 'terminal-meta');
+        }
+
+        function manejarComandoLocal(comando) {
+            const base = comando.trim().toLowerCase();
+            if (base === 'clear' || base === 'cls') {
+                terminalOutput.replaceChildren();
+                return true;
+            }
+            if (base === 'help' || base === 'ayuda' || base === '?' || base === 'comandos') {
+                mostrarAyudaTerminal();
+                return true;
+            }
+            if (base === 'historial') {
+                if (!commandHistory.length) {
+                    appendOutput('El historial está vacío.', 'terminal-meta');
+                } else {
+                    commandHistory.forEach((cmd, i) => appendOutput(String(i + 1).padStart(3, ' ') + '  ' + cmd, 'terminal-meta'));
+                }
+                return true;
+            }
+            return false;
+        }
+
+        function validarLocal(linea) {
+            if (linea.length > MAX_LONGITUD_LINEA) {
+                return 'La línea supera el máximo permitido (' + MAX_LONGITUD_LINEA + ' caracteres).';
+            }
+            // Mismos metacaracteres que rechaza el backend.
+            if (/[;|&$`><\n\r\\]/.test(linea)) {
+                return 'La línea contiene metacaracteres de shell no permitidos (; | & $ ` > < \\).';
+            }
+
+            const tokens = linea.trim().split(/\s+/);
+            const comando = (tokens[0] || '').toLowerCase();
+            const info = comandosInfo[comando];
+            if (!info) {
+                // No es un comando Slurm conocido: el backend decide (SSH/allowlist).
+                return null;
+            }
+
+            if (comando === 'scontrol') {
+                const sub = (tokens[1] || '').toLowerCase();
+                if (!sub) {
+                    return info.sugerencia;
+                }
+                if (modoSeguro && (info.subcomandos_accion || []).includes(sub)) {
+                    return 'La acción "scontrol ' + sub + '" está deshabilitada en la terminal web (PERMITIR_ACCIONES=False).';
+                }
+                if (!(info.subcomandos || []).includes(sub)) {
+                    return 'Subcomando de scontrol no permitido: ' + sub + '. ' + info.sugerencia;
+                }
+                return null;
+            }
+
+            if (info.accion && modoSeguro) {
+                return 'La acción "' + comando + '" está deshabilitada en la terminal web (PERMITIR_ACCIONES=False).';
+            }
+
+            if (comando === 'sstat' && !/(^|\s)(?:-j\s*|--jobs(?:=|\s+))/.test(linea)) {
+                return 'sstat exige -j <jobid>. ' + info.sugerencia;
+            }
+
+            return null;
+        }
+
+        function pintarModoSeguro() {
+            if (modoSeguro) {
+                modoSeguroBadge.className = 'badge bg-warning bg-opacity-10 text-warning py-2 px-3';
+                modoSeguroBadge.innerHTML = '<i class="fas fa-shield-halved me-1"></i> Modo seguro: solo consulta';
+                modoSeguroTexto.className = 'badge bg-warning bg-opacity-10 text-warning';
+                modoSeguroTexto.textContent = 'Solo consulta';
+            } else {
+                modoSeguroBadge.className = 'badge bg-success bg-opacity-10 text-success py-2 px-3';
+                modoSeguroBadge.innerHTML = '<i class="fas fa-shield-halved me-1"></i> Acciones habilitadas';
+                modoSeguroTexto.className = 'badge bg-success bg-opacity-10 text-success';
+                modoSeguroTexto.textContent = 'Acciones ON';
+            }
+        }
+
+        function renderizarComandos() {
+            comandosList.replaceChildren();
+            const nombres = Object.keys(comandosInfo).sort();
+            if (!nombres.length) {
+                comandosList.innerHTML = '<div class="text-muted small">No se pudo cargar la ayuda de comandos.</div>';
+                return;
+            }
+
+            nombres.forEach(nombre => {
+                const info = comandosInfo[nombre] || {};
+                const item = document.createElement('div');
+                item.className = 'command-item';
+
+                const boton = document.createElement('button');
+                boton.type = 'button';
+                boton.className = 'command-pill';
+                boton.title = info.sugerencia || nombre;
+
+                const icono = document.createElement('i');
+                const iconoBloqueado = info.accion && !info.consulta_permitida;
+                icono.className = 'fas ' + (iconoBloqueado ? 'fa-lock' : 'fa-terminal') + ' me-1';
+                boton.appendChild(icono);
+                boton.appendChild(document.createTextNode(nombre));
+                boton.addEventListener('click', () => {
+                    const ejemplo = (info.ejemplos && info.ejemplos.length) ? info.ejemplos[0] : nombre;
+                    insertarComando(ejemplo);
+                });
+
+                const descripcion = document.createElement('div');
+                descripcion.className = 'command-desc';
+                descripcion.textContent = (info.ejemplos && info.ejemplos.length)
+                    ? info.ejemplos[0]
+                    : (info.sugerencia || '');
+
+                item.appendChild(boton);
+                item.appendChild(descripcion);
+                comandosList.appendChild(item);
+            });
+        }
+
+        async function cargarComandos() {
+            if (cargandoComandos) return;
+            cargandoComandos = true;
+            try {
+                const respuesta = await fetch('/terminal/comandos', {
+                    headers: { 'Accept': 'application/json' }
+                });
+                if (!respuesta.ok) {
+                    throw new Error('HTTP ' + respuesta.status);
+                }
+                const datos = await respuesta.json();
+                comandosInfo = datos.comandos || {};
+                modoSeguro = datos.modo_seguro !== false;
+                pintarModoSeguro();
+                renderizarComandos();
+                actualizarHint('Validación activa. Tab autocompleta comandos; ↑/↓ recorre el historial.');
+            } catch (error) {
+                comandosList.innerHTML = '<div class="text-danger small">No se pudo cargar la ayuda de comandos.</div>';
+                actualizarHint('No se pudo cargar la ayuda del servidor; la validación sigue activa al ejecutar.', 'text-warning');
+            } finally {
+                cargandoComandos = false;
+            }
+        }
+
+        async function ejecutarComando(comando) {
+            const linea = comando.trim();
+            if (!linea) return;
+
+            if (manejarComandoLocal(linea)) {
+                return;
+            }
+
+            const errorLocal = validarLocal(linea);
+            if (errorLocal) {
+                appendCommandEcho(linea);
+                appendOutput('Error: ' + errorLocal, 'terminal-error');
+                actualizarHint('Corregí el comando o consultá el panel de ayuda.', 'text-danger');
+                return;
+            }
+
+            appendCommandEcho(linea);
+            guardarHistorial(linea);
+            actualizarHint('Ejecutando...', 'text-muted');
+
+            const loadingLine = document.createElement('div');
+            loadingLine.className = 'terminal-line terminal-muted';
+            loadingLine.id = 'loadingLine';
+            loadingLine.textContent = 'Ejecutando...';
+            terminalOutput.appendChild(loadingLine);
+            terminalOutput.scrollTop = terminalOutput.scrollHeight;
+
+            try {
+                const respuesta = await fetch('/terminal/exec', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': tokenCsrf()
+                    },
+                    body: JSON.stringify({ command: linea, linea: linea })
+                });
+
+                let datos;
+                try {
+                    datos = await respuesta.json();
+                } catch (e) {
+                    appendOutput('Respuesta inválida del servidor. Recargá la página e iniciá sesión nuevamente.', 'terminal-error');
+                    actualizarHint('La sesión puede haber expirado.', 'text-danger');
+                    return;
+                }
+                if (!datos || typeof datos !== 'object') {
+                    datos = {};
+                }
+
+                if (!respuesta.ok) {
+                    const mensaje = datos.error || ('Error HTTP ' + respuesta.status);
+                    appendOutput('Error: ' + mensaje, 'terminal-error');
+                    actualizarHint(mensaje, 'text-danger');
                     return;
                 }
 
-                appendOutput(cmd, true);
-                commandHistory.push(cmd);
-                historyIndex = commandHistory.length;
-                this.value = '';
+                if (datos.stderr) {
+                    appendOutput(datos.stderr.replace(/\s+$/, ''), 'terminal-error');
+                }
+                if (datos.stdout) {
+                    appendOutput(datos.stdout.replace(/\s+$/, ''));
+                }
 
-                const loadingLine = document.createElement('div');
-                loadingLine.className = 'output';
-                loadingLine.textContent = 'Ejecutando...';
-                loadingLine.id = 'loadingLine';
-                terminalOutput.appendChild(loadingLine);
-                terminalOutput.scrollTop = terminalOutput.scrollHeight;
+                if (datos.error && !datos.stderr) {
+                    appendOutput(datos.error, 'terminal-error');
+                }
 
-                fetch('/terminal/exec', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ command: cmd })
-                })
-                .then(res => res.json())
-                .then(data => {
-                    const loading = document.getElementById('loadingLine');
-                    if (loading) loading.remove();
-
-                    if (data.error) {
-                        appendOutput('Error: ' + data.error);
+                const haySalida = Boolean(datos.stdout || datos.stderr || datos.error);
+                if (!haySalida) {
+                    if (datos.output) {
+                        appendOutput(String(datos.output).replace(/\s+$/, ''));
                     } else {
-                        const lines = data.output.split('\n');
-                        lines.forEach(line => {
-                            if (line.trim()) appendOutput(line);
-                        });
+                        appendOutput('Comando ejecutado correctamente (sin salida).', 'terminal-success');
                     }
-                })
-                .catch(err => {
-                    const loading = document.getElementById('loadingLine');
-                    if (loading) loading.remove();
-                    appendOutput('Error de conexión: ' + err.message);
-                });
+                }
 
-            } else if (e.key === 'ArrowUp') {
+                if (datos.cmd && datos.cmd !== linea) {
+                    appendOutput('Ejecutado: ' + datos.cmd, 'terminal-meta');
+                }
+
+                if (datos.ok === false) {
+                    actualizarHint('El comando no se pudo ejecutar. Revisá el mensaje de error.', 'text-danger');
+                } else {
+                    actualizarHint('Listo. Escribí otro comando.');
+                }
+            } catch (error) {
+                appendOutput('Error de conexión: ' + error.message, 'terminal-error');
+                actualizarHint('No se pudo contactar al servidor.', 'text-danger');
+            } finally {
+                const loading = document.getElementById('loadingLine');
+                if (loading) loading.remove();
+                terminalOutput.scrollTop = terminalOutput.scrollHeight;
+            }
+        }
+
+        cmdInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                const cmd = this.value;
+                this.value = '';
+                ejecutarComando(cmd);
+                return;
+            }
+
+            if (e.key === 'Tab') {
+                const valor = this.value.trim();
+                if (!valor || valor.includes(' ')) return;
+                const nombres = Object.keys(comandosInfo).filter(n => n.startsWith(valor.toLowerCase()));
+                if (nombres.length === 1) {
+                    e.preventDefault();
+                    this.value = nombres[0] + ' ';
+                } else if (nombres.length > 1) {
+                    e.preventDefault();
+                    appendOutput('Sugerencias: ' + nombres.sort().join(', '), 'terminal-meta');
+                }
+                return;
+            }
+
+            if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 if (commandHistory.length > 0 && historyIndex > 0) {
                     historyIndex--;
                     this.value = commandHistory[historyIndex];
+                    const fin = this.value.length;
+                    this.setSelectionRange(fin, fin);
                 }
-            } else if (e.key === 'ArrowDown') {
+                return;
+            }
+
+            if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 if (historyIndex < commandHistory.length - 1) {
                     historyIndex++;
@@ -252,6 +725,23 @@
                 }
             }
         });
+
+        sendBtn.addEventListener('click', function () {
+            const cmd = cmdInput.value;
+            cmdInput.value = '';
+            ejecutarComando(cmd);
+            cmdInput.focus();
+        });
+
+        document.querySelectorAll('[data-comando]').forEach(boton => {
+            boton.addEventListener('click', () => insertarComando(boton.dataset.comando || ''));
+        });
+
+        if (TERMINAL_HABILITADA) {
+            cmdInput.focus();
+        }
+
+        cargarComandos();
     </script>
     <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
 </body>

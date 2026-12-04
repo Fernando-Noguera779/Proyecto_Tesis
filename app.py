@@ -95,6 +95,10 @@ def _cargar_env_local():
 
 _cargar_env_local()
 
+# Validación de la terminal Slurm (allowlist de comandos/flags y modo seguro).
+# Se importa después de cargar .env para que SLURM_TERMINAL_ACCIONES aplique.
+import slurm_terminal  # noqa: E402
+
 # En Windows la consola usa cp1252 por defecto y cualquier emoji o caracter
 # fuera de esa tabla en un print lanza UnicodeEncodeError. Eso rompía el
 # envío de correos (el print de éxito/error abortaba la petición con 500).
@@ -4757,6 +4761,26 @@ def terminal():
                            unread_count=unread_count, unread_notifs=unread_notifs)
 
 
+@app.route('/terminal/comandos', methods=['GET'])
+def terminal_comandos():
+    """Ayuda para la terminal: comandos, flags, ejemplos y modo seguro."""
+    if 'user_id' not in session:
+        return jsonify({'error': 'No autorizado'}), 401
+
+    user = db.session.get(Usuario, session['user_id'])
+    if not user:
+        return jsonify({'error': 'Usuario no encontrado'}), 404
+
+    is_admin = session.get('is_admin', False)
+    if not is_admin and not usuario_tiene_acceso_terminal(user.id_usuario):
+        return jsonify({'error': 'No tienes permiso para usar la terminal.'}), 403
+
+    return jsonify({
+        'modo_seguro': not slurm_terminal.PERMITIR_ACCIONES,
+        'comandos': slurm_terminal.comandos_disponibles(),
+    })
+
+
 @app.route('/perfil')
 def perfil():
     if 'user_id' not in session:
@@ -5269,67 +5293,99 @@ def terminal_exec():
     if not ssh_config:
         return jsonify({'error': 'No tienes credenciales SSH asignadas.'}), 403
 
-    command = (request.json or {}).get('command', '')
-    if not command.strip():
-        return jsonify({'output': ''})
+    datos = request.get_json(silent=True) or {}
+    command = (datos.get('linea') or datos.get('command') or '').strip()
+    if not command:
+        return jsonify({'ok': True, 'stdout': '', 'stderr': '', 'output': ''})
 
-    # Defensa en profundidad. La barrera real es el aislamiento del contenedor:
-    # esta lista no debe considerarse un control de seguridad completo.
-    normalizado = ' '.join(command.lower().split())
-    patrones_bloqueados = (
-        r'\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r',
-        r'\bmkfs(\.|\s|$)',
-        r'\bdd\b[^\n]*\bof=/dev/',
-        r'\bshutdown\b|\breboot\b|\bpoweroff\b|\binit\s+0\b',
-        r'\bchmod\s+-R\s+777\s+/',
-        r'\bchown\s+-R\s+[^ ]+\s+/',
-        r':\(\)\s*\{',                       # fork bomb
-        r'\b(curl|wget)\b[^\n]*\|\s*(ba|z)?sh\b',
-        r'\bhistory\s+-c\b',
-        r'\bkill(all)?\s+-9\s+1\b',
-        r'\bsudo\b',
-        # NUEVO: metacaracteres de shell
-        r'[;&|`$<>(){}]',
-        r'\n',
-        r'\\',
-    )
-    if any(re.search(patron, normalizado) for patron in patrones_bloqueados):
-        app.logger.warning("terminal_exec_blocked: user_id=%s motivo=patron_bloqueado cmd_prefix=%s", user.id_usuario, command[:50])
-        return jsonify({'output': 'Comando bloqueado por seguridad\n'})
+    primer_token = command.split()[0].lower() if command.split() else ''
 
     # Capa 2 (allowlist opcional): si está configurada, solo se permite el primer token listado.
-    if TERMINAL_ALLOWLIST is not None:
-        primer_token = command.strip().split()[0] if command.strip().split() else ''
-        if primer_token not in TERMINAL_ALLOWLIST:
-            app.logger.warning("terminal_exec_blocked: user_id=%s motivo=no_en_allowlist cmd_prefix=%s", user.id_usuario, command[:50])
-            return jsonify({'error': 'comando no permitido', 'allowlist': TERMINAL_ALLOWLIST}), 403
+    if TERMINAL_ALLOWLIST is not None and primer_token not in TERMINAL_ALLOWLIST:
+        app.logger.warning("terminal_exec_blocked: user_id=%s motivo=no_en_allowlist cmd_prefix=%s", user.id_usuario, command[:50])
+        return jsonify({'error': 'comando no permitido', 'allowlist': TERMINAL_ALLOWLIST}), 403
 
-    # Capa 3 (auditoría): prefijo y longitud, sin registrar el comando completo.
-    app.logger.info('terminal_exec: user_id=%s cmd_len=%s cmd_prefix=%s', user.id_usuario, len(command), command[:50])
+    # Capa 2b (validación Slurm): comandos conocidos pasan por reglas de
+    # comandos/flags/valores y por el modo seguro (PERMITIR_ACCIONES).
+    validar_slurm = primer_token in slurm_terminal.REGLAS
+    if validar_slurm:
+        ok_linea, _comando, err_linea, tokens = slurm_terminal.validar_linea(command)
+        if not ok_linea:
+            app.logger.warning(
+                "terminal_exec_blocked: user_id=%s motivo=validacion_slurm cmd_prefix=%s",
+                user.id_usuario, command[:80],
+            )
+            return jsonify({
+                'ok': False,
+                'error': err_linea,
+                'stdout': '',
+                'stderr': err_linea,
+                'output': err_linea + '\n',
+                'cmd': command,
+            })
+        # Normalizar con quoting para que _slurm_comando_remoto reciba una
+        # línea segura incluso si el usuario usó comillas o espacios.
+        command = ' '.join(shlex.quote(t) for t in tokens)
+
+    # Defensa en profundidad para el resto de comandos (SSH/otros binarios).
+    # La barrera real es el aislamiento del contenedor: esta lista no debe
+    # considerarse un control de seguridad completo.
+    if not validar_slurm:
+        normalizado = ' '.join(command.lower().split())
+        patrones_bloqueados = (
+            r'\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r',
+            r'\bmkfs(\.|\s|$)',
+            r'\bdd\b[^\n]*\bof=/dev/',
+            r'\bshutdown\b|\breboot\b|\bpoweroff\b|\binit\s+0\b',
+            r'\bchmod\s+-R\s+777\s+/',
+            r'\bchown\s+-R\s+[^ ]+\s+/',
+            r':\(\)\s*\{',                       # fork bomb
+            r'\b(curl|wget)\b[^\n]*\|\s*(ba|z)?sh\b',
+            r'\bhistory\s+-c\b',
+            r'\bkill(all)?\s+-9\s+1\b',
+            r'\bsudo\b',
+            # metacaracteres de shell
+            r'[;&|`$<>(){}]',
+            r'\n',
+            r'\\',
+        )
+        if any(re.search(patron, normalizado) for patron in patrones_bloqueados):
+            app.logger.warning("terminal_exec_blocked: user_id=%s motivo=patron_bloqueado cmd_prefix=%s", user.id_usuario, command[:50])
+            return jsonify({'output': 'Comando bloqueado por seguridad\n'})
+
+    # Capa 3 (auditoría): línea normalizada para reproducir lo ejecutado.
+    app.logger.info('terminal_exec: user_id=%s cmd_len=%s cmd=%s', user.id_usuario, len(command), command)
 
     try:
-        primer_token = command.strip().split()[0].lower()
         if primer_token in SLURM_BINARIOS_TERMINAL:
             # Los comandos de Slurm no están en el host: se envían a
             # slurmctld con el mismo mecanismo usado por sacct/sreport.
             ok, salida, error = _slurm_comando_remoto(command, timeout=30)
             output = salida or ''
-            if not ok:
-                output += (error or 'No se pudo conectar con slurmctld.') + '\n'
-        else:
-            ssh = _ssh_connect(ssh_config, timeout=10)
-            stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
-            output = stdout.read().decode('utf-8', errors='replace')
-            error = stderr.read().decode('utf-8', errors='replace')
-            ssh.close()
             if error:
                 output += error
+            if not output.strip():
+                output = 'Comando ejecutado correctamente (sin salida)\n'
+            return jsonify({
+                'ok': bool(ok),
+                'stdout': salida or '',
+                'stderr': error or '',
+                'output': output,
+                'cmd': command,
+            })
+        ssh = _ssh_connect(ssh_config, timeout=10)
+        stdin, stdout, stderr = ssh.exec_command(command, timeout=30)
+        output = stdout.read().decode('utf-8', errors='replace')
+        error = stderr.read().decode('utf-8', errors='replace')
+        ssh.close()
+        if error:
+            output += error
         if not output.strip():
             output = 'Comando ejecutado correctamente (sin salida)\n'
-        return jsonify({'output': output})
+        return jsonify({'ok': True, 'stdout': output, 'stderr': '', 'output': output, 'cmd': command})
     except Exception as e:
         registrar_error(e, contexto='/terminal/exec: error')
-        return jsonify({'output': 'No se pudo ejecutar el comando en el clúster.\n'})
+        return jsonify({'ok': False, 'output': 'No se pudo ejecutar el comando en el clúster.\n'})
 
 
 def allowed_file(filename):

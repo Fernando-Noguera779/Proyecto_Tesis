@@ -1730,25 +1730,15 @@ def _slurm_cache_set(clave, valor):
 def _slurm_comando_remoto(comando, timeout=25):
     """Ejecuta un comando de Slurm dentro de slurmctld.
 
-    Orden: SSH por Paramiko (``ARANDU_SSH_PORT``) y, si no está disponible,
-    ``docker exec <contenedor> ...``. El sshd del contenedor se
-    arranca a mano y no sobrevive a un reinicio, por eso el fallback local
-    es importante para que /proyectos siga mostrando datos reales.
+    Orden: ``docker exec <contenedor> ...`` primero (fiable en este despliegue,
+    sin depender del sshd del contenedor), y si no está disponible, SSH por
+    Paramiko (``ARANDU_SSH_PORT``).
 
     Devuelve ``(ok, stdout, stderr)`` y nunca lanza excepciones.
     """
     errores = []
 
-    try:
-        codigo, salida, error = _ssh_ejecutar(comando, timeout=timeout)
-        # Salida vacía con código 0 es válida (p. ej. sacct sin jobs en el rango).
-        if codigo == 0:
-            return True, salida or '', ''
-        errores.append(f'SSH: {(error or salida or "sin salida").strip()}')
-    except Exception as e:
-        errores.append(f'SSH: {e}')
-
-    # Fallback: el servicio systemd corre en el host Linux del clúster.
+    # 1) Docker exec local (preferido: va directo al slurmctld real).
     try:
         cfg = get_configuracion()
         container = (cfg.slurm_container if cfg else None) or 'slurmctld'
@@ -1762,8 +1752,6 @@ def _slurm_comando_remoto(comando, timeout=25):
     )
     if docker_bin:
         try:
-            # CAMBIO: Se elimina '/usr/bin/sudo', '-n' de los argumentos.
-            # Ahora se ejecuta docker directamente como el usuario fnoguera.
             resultado = subprocess.run(
                 [docker_bin, 'exec', container,
                  '/bin/sh', '-c', comando],
@@ -1776,6 +1764,18 @@ def _slurm_comando_remoto(comando, timeout=25):
             )
         except Exception as e:
             errores.append(f'docker exec: {e}')
+    else:
+        errores.append('docker exec: binario docker no encontrado')
+
+    # 2) Fallback SSH (útil cuando la app no corre en el host del clúster).
+    try:
+        codigo, salida, error = _ssh_ejecutar(comando, timeout=timeout)
+        # Salida vacía con código 0 es válida (p. ej. sacct sin jobs en el rango).
+        if codigo == 0:
+            return True, salida or '', ''
+        errores.append(f'SSH: {(error or salida or "sin salida").strip()}')
+    except Exception as e:
+        errores.append(f'SSH: {e}')
 
     return False, '', ' | '.join(x for x in errores if x)
 

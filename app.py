@@ -2773,6 +2773,10 @@ def _aprovisionar_solicitud_csv(
     rol = (rol or '').strip().upper()
     if rol not in ROLES_PROYECTO:
         rol = 'PRINCIPAL'
+    if rol == 'CONSULTOR':
+        # Política: el consultor no tiene usuario UNIX ni acceso SSH al clúster.
+        requiere_acceso = False
+        unix_user_forzado = ''
 
     investigador = _buscar_investigador_por_correo(correo_investigador)
     if investigador is None and solicitud.id_usuario_solicitante:
@@ -5616,18 +5620,33 @@ def logout():
 
 
 def _ssh_config_arandu():
-    """Devuelve (host, puerto, usuario, password) de la configuración."""
+    """Devuelve (host, puerto, usuario, password) de la configuración.
+
+    Precedencia consistente: variables de entorno > configuración en BD > defaults.
+    Así el despliegue por .env no queda sombreado por valores viejos en BD.
+    """
     cfg = get_configuracion()
     host = (
         os.environ.get('ARANDU_HOST')
-        or (cfg.arandu_host if cfg else None)
+        or ((cfg.arandu_host or '').strip() if cfg else None)
         or SSH_HOST
         or 'localhost'
     )
-    usuario = (cfg.arandu_user if cfg else None) or os.environ.get('ARANDU_USER') or ''
-    password = (cfg.arandu_password if cfg else None) or os.environ.get('ARANDU_PASSWORD') or ''
+    usuario = (
+        os.environ.get('ARANDU_USER')
+        or ((cfg.arandu_user or '').strip() if cfg else None)
+        or SSH_USER
+        or ''
+    )
+    password = (
+        os.environ.get('ARANDU_PASSWORD')
+        if os.environ.get('ARANDU_PASSWORD') is not None
+        else ((cfg.arandu_password or '') if cfg else '')
+    )
+    if not password:
+        password = os.environ.get('SSH_PASSWORD') or ''
     try:
-        puerto = int(os.environ.get('ARANDU_SSH_PORT') or 22)
+        puerto = int(os.environ.get('ARANDU_SSH_PORT') or (SSH_PORT if SSH_HOST else 0) or 22)
     except (TypeError, ValueError):
         puerto = 22
     return host, puerto, usuario, password
@@ -5953,6 +5972,24 @@ def _ruta_ssh_de(usuario_unix):
     return f'/home/{usuario_unix}/.ssh'
 
 
+def _ssh_ejecutar_admin(cmd, cliente, usuario_admin, password_admin='', timeout=30):
+    """Ejecuta un comando privilegiado. Si no es root, usa sudo -S."""
+    if usuario_admin == 'root':
+        return _ssh_ejecutar(cmd, cliente, timeout=timeout)
+    final = "sudo -S -p '' bash -c " + shlex.quote(cmd)
+    stdin, stdout, stderr = cliente.exec_command(final, timeout=timeout)  # nosec B601
+    if password_admin:
+        stdin.write(password_admin + '\n')
+        stdin.flush()
+    codigo = stdout.channel.recv_exit_status()
+    salida = stdout.read().decode('utf-8', errors='replace')
+    error = stderr.read().decode('utf-8', errors='replace')
+    if error:
+        ruido = f"[sudo] password for {usuario_admin}:"
+        error = '\n'.join(ln for ln in error.splitlines() if ln.strip() and ln.strip() != ruido).strip()
+    return codigo, salida, error
+
+
 def _preparar_cuenta_unix(usuario_unix):
     """Garantiza usuario, directorio .ssh y ausencia de privadas legacy."""
     host, puerto, usuario_admin, password_admin = _ssh_config_arandu()
@@ -5973,7 +6010,13 @@ def _preparar_cuenta_unix(usuario_unix):
             f'rm -f {ssh_dir}/id_rsa {ssh_dir}/id_ed25519',
         )
         for comando in comandos:  # nosec B601 # usuario_unix validado por _ruta_ssh_de
-            _ssh_ejecutar(comando, cliente)
+            codigo, salida, error = _ssh_ejecutar_admin(
+                comando, cliente, usuario_admin, password_admin
+            )
+            if codigo != 0:
+                raise RuntimeError(
+                    f'Error preparando cuenta Unix ({comando}): {(error or salida).strip()}'
+                )
     finally:
         cliente.close()
     return host, puerto_real
@@ -6006,21 +6049,41 @@ def _escribir_authorized_keys(usuario_unix, lineas):
     try:
         # La ruta está construida solo con usuario_unix validado; el contenido se
         # envía por stdin, así que un comentario malicioso nunca llega al shell.
-        stdin, stdout, stderr = cliente.exec_command(
-            f'cat > {ssh_dir}/authorized_keys'  # nosec B601
-        )
-        stdin.write(contenido.encode('utf-8'))
-        stdin.channel.shutdown_write()
-        if stdout.channel.recv_exit_status() != 0:
-            raise RuntimeError(
-                f'No se pudo escribir authorized_keys: '
-                f'{stderr.read().decode("utf-8", errors="replace").strip()}'
+        if usuario_admin == 'root':
+            stdin, stdout, stderr = cliente.exec_command(
+                f'cat > {ssh_dir}/authorized_keys'  # nosec B601
             )
-        _ssh_ejecutar(
-            f'chown {usuario_unix}:{usuario_unix} {ssh_dir}/authorized_keys && '
-            f'chmod 600 {ssh_dir}/authorized_keys',  # nosec B601
-            cliente
-        )
+            stdin.write(contenido.encode('utf-8'))
+            stdin.channel.shutdown_write()
+            if stdout.channel.recv_exit_status() != 0:
+                raise RuntimeError(
+                    f'No se pudo escribir authorized_keys: '
+                    f'{stderr.read().decode("utf-8", errors="replace").strip()}'
+                )
+            _ssh_ejecutar(
+                f'chown {usuario_unix}:{usuario_unix} {ssh_dir}/authorized_keys && '
+                f'chmod 600 {ssh_dir}/authorized_keys',  # nosec B601
+                cliente
+            )
+        else:
+            # Sin root: escribir a /tmp y mover con sudo -S
+            tmp = f'/tmp/fnclust_ak_{usuario_unix}'
+            stdin, stdout, stderr = cliente.exec_command(f'cat > {tmp}')  # nosec B601
+            stdin.write(contenido.encode('utf-8'))
+            stdin.channel.shutdown_write()
+            if stdout.channel.recv_exit_status() != 0:
+                raise RuntimeError(
+                    f'No se pudo escribir authorized_keys temporal: '
+                    f'{stderr.read().decode("utf-8", errors="replace").strip()}'
+                )
+            codigo, _, error = _ssh_ejecutar_admin(
+                f'mv {tmp} {ssh_dir}/authorized_keys && '
+                f'chown {usuario_unix}:{usuario_unix} {ssh_dir}/authorized_keys && '
+                f'chmod 600 {ssh_dir}/authorized_keys',
+                cliente, usuario_admin, password_admin
+            )
+            if codigo != 0:
+                raise RuntimeError(f'No se pudo instalar authorized_keys: {error.strip()}')
     finally:
         cliente.close()
 

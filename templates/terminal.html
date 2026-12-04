@@ -637,6 +637,9 @@
                 if (!respuesta.ok) {
                     const mensaje = datos.error || ('Error HTTP ' + respuesta.status);
                     appendOutput('Error: ' + mensaje, 'terminal-error');
+                    if (Array.isArray(datos.allowlist) && datos.allowlist.length) {
+                        appendOutput('Comandos permitidos por TERMINAL_ALLOWLIST: ' + datos.allowlist.join(', '), 'terminal-meta');
+                    }
                     actualizarHint(mensaje, 'text-danger');
                     return;
                 }

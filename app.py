@@ -5300,14 +5300,18 @@ def terminal_exec():
 
     primer_token = command.split()[0].lower() if command.split() else ''
 
-    # Capa 2 (allowlist opcional): si está configurada, solo se permite el primer token listado.
-    if TERMINAL_ALLOWLIST is not None and primer_token not in TERMINAL_ALLOWLIST:
-        app.logger.warning("terminal_exec_blocked: user_id=%s motivo=no_en_allowlist cmd_prefix=%s", user.id_usuario, command[:50])
-        return jsonify({'error': 'comando no permitido', 'allowlist': TERMINAL_ALLOWLIST}), 403
-
     # Capa 2b (validación Slurm): comandos conocidos pasan por reglas de
     # comandos/flags/valores y por el modo seguro (PERMITIR_ACCIONES).
     validar_slurm = primer_token in slurm_terminal.REGLAS
+
+    # Capa 2 (allowlist opcional): aplica a comandos genéricos/SSH. Los
+    # comandos Slurm ya están gobernados por slurm_terminal.REGLAS, mucho más
+    # estricta que una lista de nombres; no deben quedar bloqueados por una
+    # allowlist antigua que no los incluya (p. ej. TERMINAL_ALLOWLIST=ls,uptime).
+    if TERMINAL_ALLOWLIST is not None and not validar_slurm and primer_token not in TERMINAL_ALLOWLIST:
+        app.logger.warning("terminal_exec_blocked: user_id=%s motivo=no_en_allowlist cmd_prefix=%s", user.id_usuario, command[:50])
+        return jsonify({'error': 'comando no permitido', 'allowlist': TERMINAL_ALLOWLIST}), 403
+
     if validar_slurm:
         ok_linea, _comando, err_linea, tokens = slurm_terminal.validar_linea(command)
         if not ok_linea:
